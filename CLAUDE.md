@@ -255,3 +255,10 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/ai5 <게임폴더>
 - 동급생2: 오른쪽 클릭 = 행동 메뉴(하품 등), 얼굴·물건을 눌러 행동, 아래 이름표를 누르면 행동 종류 바꿈, 침대에서 잠 → 일기 쓰기(저장)/읽기(불러오기)
 - 유작: 대화는 인물 입을 누름(이름표가 "이야기 한다"), 방에서 나가기 = 화면 아래 가운데 이름표 자리, 복도 = 방향키
 
+
+## 최근 상태 (2026-11-28, /clear 전 정리)
+- 마지막 정식 릴리즈: **v0.9** (versionCode 9). 사용자 폰 확인 대기 중. 내용: 미니게임 넘기기 수정·터치 직접 입력(v0.7~0.8), 유작·취작·동급생2 검수 수정(v0.9)
+- 검수 방법 노하우 문서(Claude Docs): https://claude.ai/artifact/LgSy2R9eEG6WVg6iyeAxjF
+- 전역 스킬: `tools/global-skills/game-port-qa`(가검수·진검수·실검수), `tools/global-skills/ai5-new-game`(elf 게임 추가 방법). 사용자가 https://claude.ai/customize/skills 에 zip으로 올리는 중
+- 환경 '엘프런처' 설정 스크립트(새 방 시작 때 자동 설치): pillow·numpy·pefile·capstone·keystone, hanpatch·hancharacter, apktool·adb, jadx 1.5.1, uber-apk-signer 1.3.0, Ghidra 11.2.1(`/opt/kr-tools`, `analyzeHeadless`), rea, 스킬 11개(~/.claude/skills), 공통 규칙(~/.claude/CLAUDE.md). craft-anything·emucap은 소스 빌드(약 20분)라 빠짐 — 필요하면 `git clone` 후 `cargo build --release`
+- 다음 할 일 후보: v0.9 폰 확인 결과 반영, 꽃과뱀 남은 일(`docs/handoff-hanahebi-ko.md` 8장), 런처 공통(`docs/handoff-launcher-ko.md`)
