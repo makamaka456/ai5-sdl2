@@ -2317,6 +2317,47 @@ static const char *item_grades[3] = { "2급", "1급", "특급" };
 static uint8_t item_owned[8];
 static const char *save_path(const char *fmt, unsigned no);
 
+/*
+ * Scripts that called the current one (our own record, CALL%03u.dat: one
+ * "name ip" line per frame, outermost first). A load restarts only the saved
+ * script; without this, a save made inside a called scene (e.g. CHA_NYOU02
+ * from the training menu) ended the game when that scene returned.
+ */
+static void calls_write(unsigned no)
+{
+	struct vm_resume_frame frames[VM_MAX_RESUME];
+	unsigned n = vm_call_stack_export(frames, VM_MAX_RESUME);
+	const char *path = save_path("CALL%03u.dat", no);
+	if (!n) {
+		remove(path);
+		return;
+	}
+	FILE *f = file_open_utf8(path, "wb");
+	if (!f)
+		return;
+	for (unsigned i = 0; i < n; i++)
+		fprintf(f, "%s %u\n", frames[i].mes_name, frames[i].ip);
+	fclose(f);
+}
+
+static void calls_read(unsigned no)
+{
+	struct vm_resume_frame frames[VM_MAX_RESUME];
+	unsigned n = 0;
+	FILE *f = file_open_utf8(save_path("CALL%03u.dat", no), "rb");
+	if (f) {
+		char name[32];
+		unsigned ip;
+		while (n < VM_MAX_RESUME && fscanf(f, "%31s %u", name, &ip) == 2) {
+			snprintf(frames[n].mes_name, sizeof(frames[n].mes_name), "%s", name);
+			frames[n].ip = ip;
+			n++;
+		}
+		fclose(f);
+	}
+	vm_call_stack_set_resume(frames, n);
+}
+
 static void items_write(unsigned no)
 {
 	FILE *f = file_open_utf8(save_path("ITEM%03u.dat", no), "wb");
@@ -2324,10 +2365,12 @@ static void items_write(unsigned no)
 		fwrite(item_owned, sizeof(item_owned), 1, f);
 		fclose(f);
 	}
+	calls_write(no);
 }
 
 static void items_read(unsigned no)
 {
+	calls_read(no);
 	memset(item_owned, 0, sizeof(item_owned));
 	FILE *f = file_open_utf8(save_path("ITEM%03u.dat", no), "rb");
 	if (f) {
@@ -4844,7 +4887,12 @@ static void debug_save_load(void)
 		// "!n[:slot]": save at point n into a slot (default 1) and quit,
 		// e.g. to load the same moment in the original HH2D.exe
 		const char *only = getenv("HH_DEBUG_SAVEMES");
-		if (n != (uint32_t)atoi(e + 1) || (only && strcasecmp(only, mem_mes_name())))
+		// "!*": any save point
+		if ((e[1] != '*' && n != (uint32_t)atoi(e + 1))
+				|| (only && strcasecmp(only, mem_mes_name())))
+			return;
+		// HH_DEBUG_SAVECALLED=1: only inside a called script
+		if (getenv("HH_DEBUG_SAVECALLED") && !vm.mes_call_stack_ptr)
 			return;
 		// HH_DEBUG_SAVENTH=k: only the k-th time (1 = first)
 		static unsigned hits = 0;
@@ -5693,6 +5741,7 @@ static void util_title_menu(unsigned menu)
 {
 	if (!getenv("HH_DEBUG_ITEM"))
 		memset(item_owned, 0, sizeof(item_owned));
+	vm_call_stack_set_resume(NULL, 0);
 	struct cg *cg = hh_cg_load("title_p.gcc");
 	if (!cg) {
 		mem_set_var16(18, 0);

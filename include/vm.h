@@ -79,6 +79,19 @@ void vm_exec_aiw(void);
 void vm_peek(void);
 void vm_load_file(struct archive_data *file, uint32_t offset);
 void vm_load_mes(char *name);
+
+/*
+ * Scripts to return to after a load (saved CALL stack): a load restarts only
+ * the saved script, so its callers are kept here and resumed when it ends.
+ */
+struct vm_resume_frame {
+	char mes_name[32];
+	uint32_t ip;
+};
+#define VM_MAX_RESUME 64
+unsigned vm_call_stack_export(struct vm_resume_frame *out, unsigned max);
+void vm_call_stack_set_resume(const struct vm_resume_frame *frames, unsigned n);
+bool vm_resume_pop(void);
 void vm_call_procedure(unsigned no);
 
 uint32_t vm_eval(void);

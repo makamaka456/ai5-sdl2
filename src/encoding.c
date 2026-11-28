@@ -70,10 +70,81 @@ bool ai5_char_is_2byte(uint8_t b)
 	return SJIS_2BYTE(b);
 }
 
+/*
+ * Shift-JIS code -> Hangul remap (Nonomura Byouin Korean patch: its NonoKR.dll
+ * draws Hangul for kanji codes). The table is read from the patch DLL in the
+ * game folder at run time; it is not part of this program.
+ */
+static uint16_t *sjis_remap;
+
+static const char *sjis_char2unicode_remap(const char *src, int *dst)
+{
+	const uint8_t *s = (const uint8_t*)src;
+	if (sjis_remap && s[0] >= 0x81 && s[1]) {
+		uint16_t u = sjis_remap[(s[0] << 8) | s[1]];
+		if (u) {
+			*dst = u;
+			return src + 2;
+		}
+	}
+	return sjis_char2unicode(src, dst);
+}
+
+bool sjis_remap_load_nonokr(const char *path)
+{
+	FILE *f = fopen(path, "rb");
+	if (!f)
+		return false;
+	uint8_t *buf = xmalloc(256 * 1024);
+	size_t len = fread(buf, 1, 256 * 1024, f);
+	fclose(f);
+	// longest run of sorted (u16 SJIS code, u16 Hangul syllable) pairs
+	size_t best = 0, best_off = 0;
+	for (size_t align = 0; align < 4; align++) {
+		size_t run = 0, run_off = 0;
+		unsigned prev = 0;
+		for (size_t o = align; o + 4 <= len; o += 4) {
+			unsigned c = buf[o] | (buf[o+1] << 8), u = buf[o+2] | (buf[o+3] << 8);
+			bool ok = c >= 0x8140 && c <= 0xfcfc && u >= 0xac00 && u <= 0xd7a3
+				&& (run == 0 || c > prev);
+			if (ok) {
+				if (!run)
+					run_off = o;
+				run++;
+				prev = c;
+			} else {
+				run = 0;
+			}
+			if (run > best) {
+				best = run;
+				best_off = run_off;
+			}
+		}
+	}
+	if (best < 256) {
+		free(buf);
+		return false;
+	}
+	if (!sjis_remap)
+		sjis_remap = xcalloc(65536, sizeof(uint16_t));
+	for (size_t i = 0; i < best; i++) {
+		uint8_t *e = buf + best_off + i * 4;
+		sjis_remap[e[0] | (e[1] << 8)] = e[2] | (e[3] << 8);
+	}
+	free(buf);
+	NOTICE("Korean patch: %zu remapped characters from %s", best, path);
+	return true;
+}
+
+bool sjis_remap_active(void)
+{
+	return sjis_remap != NULL;
+}
+
 const char *ai5_char_to_unicode(const char *src, int *dst)
 {
 	if (!text_encoding_is_cp949())
-		return sjis_char2unicode(src, dst);
+		return sjis_char2unicode_remap(src, dst);
 
 	const uint8_t *s = (const uint8_t*)src;
 	if (s[0] < 0x81 || s[0] == 0xff || !s[1]) {
@@ -177,7 +248,7 @@ static string utf8_push(string s, unsigned u)
 
 string ai5_cstring_to_utf8(const char *src, size_t len)
 {
-	if (!text_encoding_is_cp949())
+	if (!text_encoding_is_cp949() && !sjis_remap)
 		return sjis_cstring_to_utf8(src, len);
 
 	if (!len)

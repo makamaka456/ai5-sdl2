@@ -951,6 +951,14 @@ int main(int argc, char *argv[])
 		}
 	}
 
+	// Nonomura Byouin Korean patch: Hangul drawn for kanji codes (NonoKR.dll)
+	if (ai5_target_game == GAME_NONOMURA) {
+		char *dll = path_get_icase("NonoKR.dll");
+		if (dll && !sjis_remap_load_nonokr(dll))
+			WARNING("NonoKR.dll: character table not found");
+		free(dll);
+	}
+
 	mes_text_cp949 = text_encoding_is_cp949();
 
 	// intitialize subsystems
@@ -973,5 +981,7 @@ int main(int argc, char *argv[])
 	if (debug)
 		dbg_repl();
 	game->vm.exec();
+	while (vm_resume_pop())
+		game->vm.exec();
 	return 0;
 }

@@ -141,7 +141,7 @@ bool ui_korean(void)
 #ifdef __ANDROID__
 	return true;
 #else
-	return text_encoding_is_cp949();
+	return text_encoding_is_cp949() || sjis_remap_active();
 #endif
 }
 
@@ -209,7 +209,7 @@ void gfx_text_init(const char *font_path, int face)
 		font_spec[FONT_LARGE].face = face;
 		font_spec[FONT_ENG].path = xstrdup(font_path);
 		font_spec[FONT_ENG].face = face_eng;
-	} else if (text_encoding_is_cp949()) {
+	} else if (text_encoding_is_cp949() || sjis_remap_active()) {
 		init_fonts_korean();
 	} else {
 #ifdef _WIN32

@@ -1091,6 +1091,45 @@ static void _vm_stmt_mescall(bool save_procedures)
 	}
 }
 
+static struct vm_resume_frame resume_stack[VM_MAX_RESUME];
+static unsigned nr_resume;
+
+// outermost first: pending resumes, then the live CALL frames
+unsigned vm_call_stack_export(struct vm_resume_frame *out, unsigned max)
+{
+	unsigned n = 0;
+	for (unsigned i = 0; i < nr_resume && n < max; i++)
+		out[n++] = resume_stack[i];
+	for (unsigned i = 0; i < vm.mes_call_stack_ptr && n < max; i++) {
+		struct vm_mes_call *f = &vm.mes_call_stack[i];
+		snprintf(out[n].mes_name, sizeof(out[n].mes_name), "%s", f->mes_name);
+		out[n].ip = f->ip.ptr;
+		n++;
+	}
+	return n;
+}
+
+void vm_call_stack_set_resume(const struct vm_resume_frame *frames, unsigned n)
+{
+	nr_resume = min(n, (unsigned)VM_MAX_RESUME);
+	for (unsigned i = 0; i < nr_resume; i++)
+		resume_stack[i] = frames[i];
+}
+
+// the top-level script ended: go back to the script that called it
+bool vm_resume_pop(void)
+{
+	if (!nr_resume)
+		return false;
+	struct vm_resume_frame f = resume_stack[--nr_resume];
+	NOTICE("returning to %s @ %u (saved call)", f.mes_name, f.ip);
+	vm.ip.code = memory.file_data;
+	vm_load_mes(f.mes_name);
+	vm.ip.ptr = f.ip;
+	vm_flag_off(FLAG_RETURN);
+	return true;
+}
+
 void vm_stmt_mescall(void)
 {
 	_vm_stmt_mescall(false);
