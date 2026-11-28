@@ -272,6 +272,16 @@ static void render_text(const char *txt, struct render_text_params *p)
 		uint16_t char_code = le_get16((uint8_t*)txt, 0);
 		int char_i = get_char_index(char_code, p->font_tbl);
 		if (char_i < 0) {
+			if (char_code == 0x4081) {
+				// full-width space (0x8140) missing from the font
+				// (Korean patch font): leave a blank cell
+				x += char_space;
+				if (x + char_space > end_x) {
+					y += line_space;
+					x = start_x;
+				}
+				continue;
+			}
 			WARNING("Invalid character: %04x", char_code);
 			continue;
 		}
