@@ -262,3 +262,12 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/ai5 <게임폴더>
 - 전역 스킬: `tools/global-skills/game-port-qa`(가검수·진검수·실검수), `tools/global-skills/ai5-new-game`(elf 게임 추가 방법). 사용자가 https://claude.ai/customize/skills 에 zip으로 올리는 중
 - 환경 '엘프런처' 설정 스크립트(새 방 시작 때 자동 설치): pillow·numpy·pefile·capstone·keystone, hanpatch·hancharacter, apktool·adb, jadx 1.5.1, uber-apk-signer 1.3.0, Ghidra 11.2.1(`/opt/kr-tools`, `analyzeHeadless`), rea, 스킬 11개(~/.claude/skills), 공통 규칙(~/.claude/CLAUDE.md). craft-anything·emucap은 소스 빌드(약 20분)라 빠짐 — 필요하면 `git clone` 후 `cargo build --release`
 - 다음 할 일 후보: v0.9 폰 확인 결과 반영, 꽃과뱀 남은 일(`docs/handoff-hanahebi-ko.md` 8장), 런처 공통(`docs/handoff-launcher-ko.md`)
+
+## 2026-11-28 작업 (이 방)
+- **YU-NO 한글패치**: 한 폴더에 일본어(MES/BG.ARC)·영문(AI5ENG.INI→zMES)·한글(UTF-16 AI5WIN.INI→vMES/vBG, CP949). `src/ini.c` UTF-16 INI 읽기(ASCII 아닌 글자는 '?'), 제목에 YU-NO면 yuno, `--game=yuno-korean/yuno-eng/yuno`로 고르기, `--game` 없으면 대본 글자로 한글 자동 감지. 런처는 한 줄(`yuno`, 한글판 표시 파일 vMES.ARC, 영문판 AI5ENG.INI, 언어: 자동/한글판/영문판/일본어판), 옛 `yuno-eng` 줄 설정은 옮김. 스크린샷 확인: 한글판 타이틀 메뉴·프롤로그·명령 메뉴, 영문·일본어판 타이틀 메뉴
+- **애자매 한글패치**: 그대로 한국어 표시. 전각 빈칸(0x8140)이 패치 글꼴에 없어 빠지던 것 → 빈칸으로(`aishimai.c`)
+- **취작 가운데 클릭**: v0.6부터 가상 버튼 "메뉴"(F8=가운데 클릭)·게임패드 START=MCLICK 기본값 있음. PC에서 F8로 화면 안 메뉴 확인
+- **동급생2 아래 깨진 글자**: 행동 이름표(v0.9에서 고침)였음. 지금 정상(스크린샷), HMES/HDATA 대본 전체에 번역 안 된 일본어 글이 더 없음을 확인
+- **꽃과뱀**: call 장면 저장(CALL%03u.dat), 평면도 클릭 이동(sub_map.a6) — `docs/handoff-hanahebi-ko.md` 8장
+- **노노무라·드래곤나이트4**: 포팅 수준 → 대략 분석만 `docs/analysis-nonomura-dk4-ko.md`. 노노무라 한글 글자표는 NonoKR.dll에서 실행 때 읽음(`sjis_remap_load_nonokr`)
+- Beyond·Shangrlia는 런처 목록에 있지만 엔진에서 BUILD_DEBUG일 때만 켜져 릴리즈 빌드에서는 "not supported" (미해결)
