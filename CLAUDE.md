@@ -257,7 +257,7 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/ai5 <게임폴더>
 
 
 ## 최근 상태 (2026-11-28, /clear 전 정리)
-- 마지막 정식 릴리즈: **v0.9** (versionCode 9). 사용자 폰 확인 대기 중. 내용: 미니게임 넘기기 수정·터치 직접 입력(v0.7~0.8), 유작·취작·동급생2 검수 수정(v0.9)
+- 마지막 정식 릴리즈: **v1.0** (versionCode 10, 2026-11-28). YU-NO 한글판·한 줄 합치기, 애자매 빈칸, 꽃과뱀 평면도 클릭·call 장면 저장. 폰 확인 대기
 - 검수 방법 노하우 문서(Claude Docs): https://claude.ai/artifact/LgSy2R9eEG6WVg6iyeAxjF
 - 전역 스킬: `tools/global-skills/game-port-qa`(가검수·진검수·실검수), `tools/global-skills/ai5-new-game`(elf 게임 추가 방법). 사용자가 https://claude.ai/customize/skills 에 zip으로 올리는 중
 - 환경 '엘프런처' 설정 스크립트(새 방 시작 때 자동 설치): pillow·numpy·pefile·capstone·keystone, hanpatch·hancharacter, apktool·adb, jadx 1.5.1, uber-apk-signer 1.3.0, Ghidra 11.2.1(`/opt/kr-tools`, `analyzeHeadless`), rea, 스킬 11개(~/.claude/skills), 공통 규칙(~/.claude/CLAUDE.md). craft-anything·emucap은 소스 빌드(약 20분)라 빠짐 — 필요하면 `git clone` 후 `cargo build --release`
