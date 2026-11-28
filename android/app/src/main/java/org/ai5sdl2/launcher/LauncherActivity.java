@@ -60,8 +60,7 @@ public class LauncherActivity extends Activity {
         { "doukyuusei",         "동급생 Windows판",                 "", "" },
         { "kakyuusei",          "하급생",                           "", "" },
         { "aishimai",           "애자매 ～두 사람의 과실～",        "", "" },
-        { "yuno",               "YU-NO (일본어판)",                 "", "" },
-        { "yuno-eng",           "YU-NO (영문 패치판)",              "", "" },
+        { "yuno",               "YU-NO (이 세상 끝에서 사랑을 노래하는 소녀)", "", "vMES.ARC" },
         { "beyond",             "비욘드 (ビ・ヨンド)",              "", "" },
         { "shangrlia",          "샹그릴라 (SHANGRLIA)",             "", "" },
     };
@@ -97,17 +96,35 @@ public class LauncherActivity extends Activity {
     // Move their folder and settings to the game's single row (once).
     private void migrateKoreanRows() {
         SharedPreferences p = prefs();
-        if (p.getBoolean("migrated.korean_rows", false))
-            return;
-        SharedPreferences.Editor e = p.edit();
-        for (String[] g : GAMES) {
-            if (g[3].isEmpty())
-                continue;
-            String ko = g[0] + "-korean";
+        if (!p.getBoolean("migrated.korean_rows", false)) {
+            SharedPreferences.Editor e = p.edit();
+            for (String[] g : GAMES) {
+                if (!g[3].isEmpty() && !g[0].equals("yuno"))
+                    migrateRow(p, e, g[0] + "-korean", g[0], true);
+            }
+            e.putBoolean("migrated.korean_rows", true);
+            e.commit();
+        }
+        // YU-NO: the English patch had its own row ("yuno-eng") before v1.0
+        if (!p.getBoolean("migrated.yuno_eng", false)) {
+            SharedPreferences.Editor e = p.edit();
+            if (p.getString("folder.yuno-eng", null) != null && p.getString("folder.yuno", null) == null)
+                e.putString(AppSettings.gk("yuno", "lang"), "en");
+            migrateRow(p, e, "yuno-eng", "yuno", false);
+            e.putBoolean("migrated.yuno_eng", true);
+            e.commit();
+        }
+    }
+
+    // move folder, settings and background of row "from" to row "to"
+    private void migrateRow(SharedPreferences p, SharedPreferences.Editor e, String ko, String to,
+            boolean fromWins) {
+        String[] g = { to };
+        {
             String koFolder = p.getString("folder." + ko, null);
             if (koFolder != null) {
-                // the user reads Korean: the Korean folder wins
-                e.putString("folder." + g[0], koFolder);
+                if (fromWins || p.getString("folder." + to, null) == null)
+                    e.putString("folder." + g[0], koFolder);
                 e.remove("folder." + ko);
             }
             String prefix = "g." + ko + ".";
@@ -135,11 +152,9 @@ public class LauncherActivity extends Activity {
                     koBg.delete();
             }
         }
-        e.putBoolean("migrated.korean_rows", true);
-        e.commit();
     }
 
-    // language setting: "auto" (default), "ko" or "ja"
+    // language setting: "auto" (default), "ko", "ja" or "en" (YU-NO English patch)
     private String langOf(int game) {
         return prefs().getString(AppSettings.gk(GAMES[game][0], "lang"), "auto");
     }
@@ -154,17 +169,34 @@ public class LauncherActivity extends Activity {
     }
 
     private boolean runKorean(int game) {
+        return runLang(game).equals("ko");
+    }
+
+    // games with an English patch in the same folder (marker file)
+    private static String englishMarker(int game) {
+        return GAMES[game][0].equals("yuno") ? "AI5ENG.INI" : null;
+    }
+
+    // what will run: "ko", "en" or "ja"
+    private String runLang(int game) {
         String l = langOf(game);
-        if (l.equals("ko"))
-            return true;
-        if (l.equals("ja"))
-            return false;
+        if (l.equals("en") && englishMarker(game) == null)
+            l = "auto";
+        if (!l.equals("auto"))
+            return l;
         String f = folderOf(game);
-        return f != null && detectKorean(game, new File(f));
+        if (f == null)
+            return "ja";
+        File dir = new File(f);
+        if (detectKorean(game, dir))
+            return "ko";
+        if (englishMarker(game) != null && hasFile(dir, englishMarker(game)))
+            return "en";
+        return "ja";
     }
 
     private static String langName(String l) {
-        return l.equals("ko") ? "한글판" : l.equals("ja") ? "일본어판" : "자동";
+        return l.equals("ko") ? "한글판" : l.equals("ja") ? "일본어판" : l.equals("en") ? "영문판" : "자동";
     }
 
     private String folderOf(int i) {
@@ -471,7 +503,8 @@ public class LauncherActivity extends Activity {
         }
         Intent i = new Intent(this, GameActivity.class);
         i.putExtra(GameActivity.EXTRA_PATH, folder);
-        String gameArg = GAMES[game][0] + (runKorean(game) ? "-korean" : "");
+        String rl = runLang(game);
+        String gameArg = GAMES[game][0] + (rl.equals("ko") ? "-korean" : rl.equals("en") ? "-eng" : "");
         i.putExtra(GameActivity.EXTRA_ARGS, new String[] { "--game=" + gameArg });
         i.putExtra(GameActivity.EXTRA_GAME, GAMES[game][0]);
         startActivity(i);
@@ -498,10 +531,11 @@ public class LauncherActivity extends Activity {
             // Korean / Japanese: what will run, and whether it was detected
             String l = langOf(pos);
             if (folder != null)
-                noteText = (runKorean(pos) ? "한글판" : "일본어판")
+                noteText = langName(runLang(pos))
                         + (l.equals("auto") ? " 자동 감지" : " 지정");
             else
-                noteText = "한글판·일본어판 자동 감지";
+                noteText = englishMarker(pos) != null ? "한글판·영문판·일본어판 자동 감지"
+                        : "한글판·일본어판 자동 감지";
         }
         String note = noteText.isEmpty() ? "" : "  (" + noteText + ")";
         t2.setText((folder != null ? folder : "폴더 미지정 — 눌러서 게임 폴더 고르기") + note);
@@ -541,7 +575,7 @@ public class LauncherActivity extends Activity {
             GAMES[game][3].isEmpty()
                     ? "언어: 자동 (이 게임은 엔진이 판단)"
                     : "언어: " + langName(langOf(game))
-                            + (langOf(game).equals("auto") ? " → 지금 " + (runKorean(game) ? "한글판" : "일본어판") : "")
+                            + (langOf(game).equals("auto") ? " → 지금 " + langName(runLang(game)) : "")
                             + "  (누르면 고르기)",
         };
         new AlertDialog.Builder(this)
@@ -602,8 +636,14 @@ public class LauncherActivity extends Activity {
     }
 
     private void chooseLang(int game) {
-        String[] codes = { "auto", "ko", "ja" };
-        String[] names = {
+        boolean en = englishMarker(game) != null;
+        String[] codes = en ? new String[] { "auto", "ko", "en", "ja" } : new String[] { "auto", "ko", "ja" };
+        String[] names = en ? new String[] {
+            "자동 (" + GAMES[game][3] + " 있으면 한글판, 없고 " + englishMarker(game) + " 있으면 영문판)",
+            "한글판",
+            "영문판",
+            "일본어판",
+        } : new String[] {
             "자동 (폴더에 " + GAMES[game][3] + "이(가) 있으면 한글판)",
             "한글판",
             "일본어판",

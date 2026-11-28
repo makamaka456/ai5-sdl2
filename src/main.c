@@ -542,6 +542,9 @@ static bool set_game_from_config(void)
 		name = "yuno";
 	} else if (!strcmp(config.title, "YU-NO - The Girl that Chants Love at the Edge of the World")) {
 		name = "yuno-eng";
+	} else if (strstr(config.title, "YU-NO")) {
+		// Korean patch: UTF-16 title, non-ASCII read as '?'
+		name = "yuno";
 	} else if (!strcmp(config.title, "ｼｬﾝｸﾞﾘﾗ")) {
 		name = "shangrlia";
 	} else if (!strcmp(config.title, "ｼｬﾝｸﾞﾘﾗ2")) {
@@ -608,7 +611,7 @@ void restart(void)
  * Shift-JIS kana/kanji mostly start with 0x82/0x83/0x88-0x9f, CP949 Hangul
  * with 0xb0-0xc8.
  */
-static bool hanahebi_text_is_cp949(void)
+static bool mes_text_is_cp949(const char **names, unsigned nr_names)
 {
 	if (!config.file.mes.name)
 		return false;
@@ -620,8 +623,7 @@ static bool hanahebi_text_is_cp949(void)
 	if (!arc)
 		return false;
 	unsigned sjis = 0, cp949 = 0;
-	const char *names[] = { "FAS000.MES", "START.MES", "MAIN.MES" };
-	for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
+	for (unsigned i = 0; i < nr_names; i++) {
 		struct archive_data *d = archive_get(arc, names[i]);
 		if (!d)
 			continue;
@@ -635,8 +637,26 @@ static bool hanahebi_text_is_cp949(void)
 		archive_data_release(d);
 	}
 	archive_close(arc);
-	NOTICE("Hana to Hebi script text: %u Shift-JIS / %u CP949 lead bytes", sjis, cp949);
+	NOTICE("script text: %u Shift-JIS / %u CP949 lead bytes", sjis, cp949);
 	return cp949 > 100 && cp949 > sjis * 4;
+}
+
+static bool hanahebi_text_is_cp949(void)
+{
+	const char *names[] = { "FAS000.MES", "START.MES", "MAIN.MES" };
+	return mes_text_is_cp949(names, ARRAY_SIZE(names));
+}
+
+/*
+ * YU-NO: one folder can hold the Japanese original (MES/BG.ARC), the English
+ * patch (AI5ENG.INI -> zMES/zBG.ARC) and the Korean patch (AI5WIN.INI in
+ * UTF-16 -> vMES/vBG.ARC). --game=yuno / yuno-eng / yuno-korean picks one.
+ */
+static bool yuno_korean_files(void)
+{
+	char *p = path_get_icase("vMES.ARC");
+	free(p);
+	return p != NULL;
 }
 
 #ifdef __ANDROID__
@@ -804,6 +824,11 @@ int main(int argc, char *argv[])
 	}
 
 	// get ini filename if not specified
+	if (!ini_name && have_game && ai5_target_game == GAME_YUNO) {
+		ini_name = path_get_icase(yuno_eng ? "AI5ENG.INI" : "AI5WIN.INI");
+	} else if (!ini_name && !have_game && yuno_korean_files()) {
+		ini_name = path_get_icase("AI5WIN.INI");
+	}
 	if (!ini_name && text_encoding_is_cp949()) {
 		// Korean translations ship their own INI (used by the loader EXE)
 		ini_name = path_get_icase("Isaku98.ini");
@@ -901,6 +926,29 @@ int main(int argc, char *argv[])
 			&& hanahebi_text_is_cp949()) {
 		NOTICE("Korean patch detected: using Korean mode");
 		text_encoding = TEXT_ENCODING_CP949;
+	}
+
+	if (ai5_target_game == GAME_YUNO && !yuno_eng) {
+		const char *mes = config.file.mes.name;
+		bool v_arc = mes && (mes[0] == 'v' || mes[0] == 'V');
+		if (have_game && !text_encoding_is_cp949() && v_arc) {
+			// Japanese requested in a Korean-patched folder: original archives
+			char *m = path_get_icase("MES.ARC"), *b = path_get_icase("BG.ARC");
+			if (m && b) {
+				string_free(config.file.mes.name);
+				string_free(config.file.bg.name);
+				config.file.mes.name = string_new("MES.ARC");
+				config.file.bg.name = string_new("BG.ARC");
+			}
+			free(m);
+			free(b);
+		} else if (!have_game && !text_encoding_is_cp949()) {
+			const char *names[] = { "START.MES", "01.MES" };
+			if (mes_text_is_cp949(names, ARRAY_SIZE(names))) {
+				NOTICE("Korean patch detected: using Korean mode");
+				text_encoding = TEXT_ENCODING_CP949;
+			}
+		}
 	}
 
 	mes_text_cp949 = text_encoding_is_cp949();

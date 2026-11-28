@@ -18,6 +18,7 @@ https://github.com/benhoyt/inih
 #include <stdio.h>
 #include <ctype.h>
 #include <string.h>
+#include <stdlib.h>
 
 #include "ini.h"
 
@@ -258,9 +259,34 @@ int ini_parse(const char* filename, ini_handler handler, void* user)
     FILE* file;
     int error;
 
-    file = fopen(filename, "r");
+    file = fopen(filename, "rb");
     if (!file)
         return -1;
+    /* UTF-16LE INI (e.g. YU-NO Korean patch): keep ASCII, replace the rest
+       with '?' (keys and file names are ASCII) */
+    unsigned char bom[2];
+    if (fread(bom, 1, 2, file) == 2 && bom[0] == 0xff && bom[1] == 0xfe) {
+        size_t cap = 4096, len = 0;
+        char *buf = malloc(cap);
+        unsigned char u[2];
+        while (buf && fread(u, 1, 2, file) == 2) {
+            unsigned c = u[0] | (u[1] << 8);
+            if (len + 2 >= cap) {
+                char *nb = realloc(buf, cap * 2);
+                if (!nb) { free(buf); buf = NULL; break; }
+                buf = nb; cap *= 2;
+            }
+            buf[len++] = c < 0x80 ? (char)c : '?';
+        }
+        fclose(file);
+        if (!buf)
+            return -2;
+        buf[len] = '\0';
+        error = ini_parse_string(buf, handler, user);
+        free(buf);
+        return error;
+    }
+    rewind(file);
     error = ini_parse_file(file, handler, user);
     fclose(file);
     return error;
