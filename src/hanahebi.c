@@ -36,6 +36,7 @@
 #include "nulib/file.h"
 #include "savedata.h"
 #include "ai5/arc.h"
+#include "ai5/a6.h"
 #include "ai5/cg.h"
 #include "ai5/game.h"
 #include "ai5/mes.h"
@@ -1710,7 +1711,28 @@ static void map_load_points(unsigned floor)
 	archive_data_release(f);
 }
 
-static void map_draw_plan(SDL_Surface *ov)
+/*
+ * Room areas of the floor plan (sub_map.a6, HH2D.exe 0x404aa0): 1-22 rooms,
+ * 100-105 the move panel, 30/31 other buttons (not known; not used here).
+ */
+#define MAP_PLAN_X 392
+#define MAP_PLAN_Y 3
+static a6_array map_sub;
+static bool map_sub_loaded;
+
+static void map_sub_load(void)
+{
+	if (map_sub_loaded)
+		return;
+	map_sub_loaded = true;
+	struct archive_data *f = asset_data_load("SUB_MAP.A6");
+	if (!f)
+		return;
+	map_sub = a6_parse(f->data, f->size);
+	archive_data_release(f);
+}
+
+static void map_draw_plan(SDL_Surface *ov, int hover_room)
 {
 	if (!map_plan) {
 		struct cg *cg = hh_cg_load("mappt.gcc");
@@ -1736,36 +1758,36 @@ static void map_draw_plan(SDL_Surface *ov)
 		SDL_SetSurfaceAlphaMod(map_plan, 220);
 	}
 	map_load_points(map.floor);
-	// plan area (in map_plan = mappt.gcc from y 56) and the point -> plan
-	// fit (least squares onto the red corridors; the basement plan has z up)
-	SDL_Rect src = map.floor ? (SDL_Rect){ 146, 110, 100, 72 } : (SDL_Rect){ 0, 4, 168, 178 };
+	// the whole plan (both floors) at the original's place: sub_map.a6 has
+	// the room areas in screen coordinates for it (HH2D.exe draws mappt.gcc
+	// from y 56 at (392, 3))
+	SDL_Rect dst = { MAP_PLAN_X, MAP_PLAN_Y, 248, 184 };
+	SDL_Rect bg = { dst.x - 2, dst.y - 2, dst.w + 2, dst.h + 4 };
+	SDL_CALL(SDL_FillRect, ov, &bg, SDL_MapRGBA(ov->format, 0, 0, 0, 150));
+	SDL_BlitSurface(map_plan, NULL, ov, &dst);
+	// the room under the cursor
+	if (hover_room > 0) {
+		struct a6_entry *e;
+		uint32_t c = SDL_MapRGBA(ov->format, 255, 230, 40, 110);
+		vector_foreach_p(e, map_sub) {
+			if ((int)e->id != hover_room)
+				continue;
+			SDL_Rect r = { e->x_left, e->y_top, e->x_right - e->x_left + 1, e->y_bot - e->y_top + 1 };
+			SDL_CALL(SDL_FillRect, ov, &r, c);
+		}
+	}
+	gfx_text_set_size(16, 0);
+	work_text(dst.x + 104, dst.y + 154, "1층");
+	work_text(dst.x + 204, dst.y + 154, "지하");
+	gfx_text_set_size(18, 0);
+	// point -> plan (least squares onto the red corridors; the basement
+	// plan has z up)
 	float ax = map.floor ? 3.01f : 2.4033f, bx = map.floor ? 214.7f : 72.04f;
 	float az = map.floor ? -2.654f : 2.977f, bz = map.floor ? 111.44f : 111.35f;
-	SDL_Rect dst = { 640 - src.w - 6, 6, src.w, src.h };
-	SDL_Rect bg = { dst.x - 2, dst.y - 2, dst.w + 4, dst.h + 4 };
-	SDL_CALL(SDL_FillRect, ov, &bg, SDL_MapRGBA(ov->format, 0, 0, 0, 150));
-	if (map.floor) {
-		SDL_BlitSurface(map_plan, &src, ov, &dst);
-	} else {
-		// the 1st floor plan's lower right corner holds part of the
-		// basement plan: leave that part out
-		SDL_Rect top = { src.x, src.y, src.w, 110 - src.y };
-		SDL_Rect dtop = { dst.x, dst.y, top.w, top.h };
-		SDL_BlitSurface(map_plan, &top, ov, &dtop);
-		SDL_Rect bot = { src.x, 110, 146, src.y + src.h - 110 };
-		SDL_Rect dbot = { dst.x, dst.y + top.h, bot.w, bot.h };
-		SDL_BlitSurface(map_plan, &bot, ov, &dbot);
-	}
-	{
-		const char *label = map.floor ? "지하" : "1층";
-		gfx_text_set_size(16, 0);
-		work_text(dst.x + dst.w - (int)text_width(label) - 4, dst.y + dst.h - 20, label);
-		gfx_text_set_size(18, 0);
-	}
 	if (!map_pts[map.floor].have[map.node])
 		return;
-	int cx = dst.x + (int)(ax * map_pts[map.floor].x[map.node] + bx) - src.x;
-	int cy = dst.y + (int)(az * map_pts[map.floor].z[map.node] + bz) - src.y;
+	int cx = dst.x + (int)(ax * map_pts[map.floor].x[map.node] + bx);
+	int cy = dst.y + (int)(az * map_pts[map.floor].z[map.node] + bz);
 	// dot + a short line in the facing direction (0 = +z, 1 = -x, 2 = -z, 3 = +x)
 	static const int dx[4] = { 0, -1, 0, 1 }, dz[4] = { 1, 0, -1, 0 };
 	int ddy = az < 0 ? -dz[map.dir] : dz[map.dir];
@@ -1875,6 +1897,8 @@ static void mw_draw_panel(SDL_Surface *ov, int hover, bool spots)
 }
 
 #define MW_SPOT 1000
+#define MW_ROOM 2000
+static int map_plan_room_at(unsigned x, unsigned y);
 
 static void map_walk_draw(int hover)
 {
@@ -1905,7 +1929,7 @@ static void map_walk_draw(int hover)
 	bool back = map.next[map.floor][map.node][(map.dir + 2) & 3] >= 0;
 	(void)fwd; (void)back;
 	mw_draw_panel(ov, hover, map_any_spot());
-	map_draw_plan(ov);
+	map_draw_plan(ov, hover >= MW_ROOM ? hover - MW_ROOM : 0);
 	if (map_person_here() >= 0)
 		mw_button(ov, MW_PERSON, hover, "누군가 있다");
 
@@ -1938,6 +1962,9 @@ static int map_walk_hit(unsigned x, unsigned y)
 		if ((int)x >= r->x && (int)x < r->x + r->w && (int)y >= r->y && (int)y < r->y + r->h)
 			return i;
 	}
+	int room = map_plan_room_at(x, y);
+	if (room > 0)
+		return MW_ROOM + room;
 	unsigned v = map_spot_at(x, y);
 	if (v)
 		return MW_SPOT + v;
@@ -1975,6 +2002,125 @@ static int map_room_list(void)
  * current spot to that room's door (U = up/forward, L = left, R = right),
  * e.g. to walk the same way in the original HH2D.exe
  */
+/*
+ * Shortest way from the current spot to a room's door on this floor (U =
+ * forward, L = turn left, R = turn right). Returns the number of keys, -1 if
+ * there is none.
+ */
+static int map_find_path(int room, char *keys, int max)
+{
+	static int prev[MAP_MAX_NODES * 4];
+	static char how[MAP_MAX_NODES * 4];
+	static int queue[MAP_MAX_NODES * 4];
+	for (unsigned i = 0; i < MAP_MAX_NODES * 4; i++)
+		prev[i] = -2;
+	int start = map.node * 4 + map.dir, qh = 0, qt = 0, found = -1;
+	prev[start] = -1;
+	queue[qt++] = start;
+	while (qh < qt && found < 0) {
+		int st = queue[qh++], node = st / 4, dir = st % 4;
+		for (unsigned i = 0; i < 21; i++) {
+			const struct map_door *d = &map_doors[map.floor][i];
+			if (d->node < 0)
+				break;
+			if (d->room == room && d->node == node && d->dir == dir)
+				found = st;
+		}
+		int nx[3] = { -1, node * 4 + (dir + 1) % 4, node * 4 + (dir + 3) % 4 };
+		char hw[3] = { 'U', 'L', 'R' };
+		int fw = map.next[map.floor][node][dir];
+		if (fw >= 0 && fw < MAP_MAX_NODES)
+			nx[0] = fw * 4 + dir;
+		for (int k = 0; k < 3; k++) {
+			if (nx[k] < 0 || prev[nx[k]] != -2)
+				continue;
+			prev[nx[k]] = st;
+			how[nx[k]] = hw[k];
+			queue[qt++] = nx[k];
+		}
+	}
+	if (found < 0)
+		return -1;
+	int n = 0;
+	for (int st = found; prev[st] >= 0 && n < max - 1; st = prev[st])
+		keys[n++] = how[st];
+	for (int i = 0; i < n / 2; i++) {
+		char t = keys[i]; keys[i] = keys[n - 1 - i]; keys[n - 1 - i] = t;
+	}
+	keys[n] = 0;
+	return n;
+}
+
+static bool map_room_on_floor(int room, unsigned floor)
+{
+	for (unsigned i = 0; i < 21; i++) {
+		if (map_doors[floor][i].node < 0)
+			break;
+		if (map_doors[floor][i].room == room)
+			return true;
+	}
+	return false;
+}
+
+// room on the floor plan under (x, y), 0 = none (rooms that cannot be
+// entered yet as in HH2D.exe 0x404aa0 / 0x407560)
+static int map_plan_room_at(unsigned x, unsigned y)
+{
+	map_sub_load();
+	struct a6_entry *e;
+	vector_foreach_p(e, map_sub) {
+		if (e->id < 1 || e->id > 22)
+			continue;
+		if (x < e->x_left || x > e->x_right || y < e->y_top || y > e->y_bot)
+			continue;
+		int room = e->id;
+		if (room == 21 && memory_raw[0x391] == 1)
+			room = 16;
+		if (room == 18 && memory_raw[0x552] != 1)
+			return 0;
+		return room;
+	}
+	return 0;
+}
+
+/*
+ * Clicked a room on the floor plan: walk to its door at 4x speed (HH2D.exe
+ * 0x407150 with speed 2) and enter. A room on the other floor: walk to the
+ * stairs first (the original then goes on by itself; here the script takes
+ * over at the stairs).
+ */
+static int map_walk_to_room(int room)
+{
+	int target = room;
+	if (!map_room_on_floor(room, map.floor))
+		target = map.floor ? 21 : 17;
+	char keys[512];
+	int n = map_find_path(target, keys, sizeof(keys));
+	if (n < 0) {
+		WARNING("map: no way to room %d from point %u", target, map.node);
+		return -1;
+	}
+	unsigned ms = map_step_ms() / 4;
+	for (int i = 0; i < n; i++) {
+		if (keys[i] == 'U') {
+			// straight on (not into a door that may be ahead on the way)
+			int next = map.next[map.floor][map.node][map.dir];
+			if (next < 0 || next >= MAP_MAX_NODES)
+				break;
+			map.node = next;
+			map_footstep();
+			map_ambient_update();
+			map_show(map.dir * 2);
+			gfx_screen_dirty();
+		} else
+			map_turn(keys[i] == 'L' ? 1 : -1);
+		map_walk_draw(MW_NONE);
+		for (uint32_t t0 = SDL_GetTicks(); SDL_GetTicks() - t0 < ms && !input_down(INPUT_SHIFT); )
+			vm_delay(8);
+	}
+	return target;
+}
+
 static void debug_map_path(void)
 {
 	const char *e = getenv("HH_DEBUG_MAP_PATH");
@@ -2203,11 +2349,16 @@ static void util_map_select_inner(void)
 			break;
 		}
 		default:
-			if (action > MW_SPOT)
+			if (action >= MW_ROOM) {
+				int r = map_walk_to_room(action - MW_ROOM);
+				if (r > 0)
+					result = r;
+			} else if (action > MW_SPOT) {
 				result = map_examine(action - MW_SPOT);
+			}
 			break;
 		}
-		if (action != MW_NONE && action < MW_SPOT) {
+		if (action != MW_NONE && action < MW_SPOT && action >= 0) {
 			last = -2;
 			// keep moving while an arrow key is held: the original waits
 			// MSpeed time per step (Shift: no wait)
