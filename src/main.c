@@ -68,6 +68,7 @@ struct config config = {
 	},
 };
 bool yuno_eng = false;
+bool yuno_voice_off = false;
 
 static enum config_stick_behavior parse_stick_behavior(const char *str)
 {
@@ -957,6 +958,18 @@ int main(int argc, char *argv[])
 		if (dll && !sjis_remap_load_nonokr(dll))
 			WARNING("NonoKR.dll: character table not found");
 		free(dll);
+	}
+
+	// the executable chosen in the launcher (AI5_EXE): YU-NO plays the Saturn
+	// voices only as one of the *_VOICE.exe versions
+	const char *exe_env = getenv("AI5_EXE");
+	if (ai5_target_game == GAME_YUNO && exe_env && *exe_env) {
+		yuno_voice_off = true;
+		for (const char *p = exe_env; *p; p++) {
+			if (!strncasecmp(p, "_voice", 6))
+				yuno_voice_off = false;
+		}
+		NOTICE("executable %s: voices %s", exe_env, yuno_voice_off ? "off" : "on");
 	}
 
 	mes_text_cp949 = text_encoding_is_cp949();

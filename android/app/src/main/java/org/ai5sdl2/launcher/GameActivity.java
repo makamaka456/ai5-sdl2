@@ -34,6 +34,8 @@ import java.util.HashMap;
 public class GameActivity extends SDLActivity {
     public static final String EXTRA_PATH = "path";
     public static final String EXTRA_ARGS = "args";
+    // the game executable chosen in the launcher (the engine reads AI5_EXE)
+    public static final String EXTRA_EXE = "exe";
     public static final String EXTRA_GAME = "game";
     private static final int REQ_IMAGE = 10;
 
@@ -62,6 +64,8 @@ public class GameActivity extends SDLActivity {
         nativeSetenv("SDL_ANDROID_TRAP_BACK_BUTTON", "1");
         // saves go to <game folder>/launcher-save, apart from the PC saves
         nativeSetenv("AI5_SAVE_DIR", "launcher-save");
+        String exe = getIntent().getStringExtra(EXTRA_EXE);
+        nativeSetenv("AI5_EXE", exe != null ? exe : "");
         applyPadSettings();
         applyDisplaySettings();
         ArrayList<String> args = new ArrayList<>();

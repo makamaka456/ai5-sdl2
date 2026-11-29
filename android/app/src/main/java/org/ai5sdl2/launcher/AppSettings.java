@@ -139,6 +139,11 @@ final class AppSettings {
                 + "shift|효과 빨리|left|0.25|0;" + ARROWS },
         { "kakyuusei", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "shift|효과 빨리|left|0.25|0;" + ARROWS },
+        // YU-NO: ESC / right click = back (closes a sub menu, skips the
+        // opening); the system menu is the "시스템" command, not a key.
+        // Ctrl = skip, Shift = faster effects, ↑↓ = move in menus
+        { "yuno", "menu|뒤로|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
+                + "shift|효과 빨리|left|0.25|0;" + ARROWS },
         { "*", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "shift|효과 빨리|left|0.25|0;" + ARROWS },
     };
@@ -387,6 +392,8 @@ final class AppSettings {
         { "shuusaku", "START=MCLICK;Y=SPACE;LEFTSHOULDER=F1;LEFTTRIGGER=NONE;RIGHTTRIGGER=NONE" },
         { "doukyuusei", "Y=NONE;RIGHTTRIGGER=NONE" },
         { "hanahebi", "" },
+        // YU-NO: B / START = back, X = skip, R1 = faster effects, D-pad = menus
+        { "yuno", "Y=NONE;LEFTSHOULDER=NONE;LEFTTRIGGER=NONE;RIGHTTRIGGER=NONE" },
         { "*", "Y=NONE;LEFTSHOULDER=NONE;LEFTTRIGGER=NONE;RIGHTTRIGGER=NONE" },
     };
 

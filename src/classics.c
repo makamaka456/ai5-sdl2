@@ -18,6 +18,7 @@
 
 #include "nulib.h"
 
+#include "ai5.h"
 #include "anim.h"
 #include "audio.h"
 #include "cursor.h"
@@ -91,7 +92,16 @@ void classics_audio(struct param_list *params)
 	switch (vm_expr_param(params, 0)) {
 	case 0:  audio_bgm_play(vm_string_param(params, 1), true); break;
 	case 2:  audio_stop(AUDIO_CH_BGM); break;
-	case 3:  audio_se_play(vm_string_param(params, 1), 0); break;
+	case 3: {
+		// YU-NO: the scripts play the Sega Saturn voices as SE
+		// ("VOICE_A\\0000.wav", .ogg files); only the *_VOICE.exe versions
+		// play them (AI5_EXE = the executable chosen in the launcher)
+		const char *name = vm_string_param(params, 1);
+		if (yuno_voice_off && !strncasecmp(name, "VOICE_", 6))
+			break;
+		audio_se_play(name, 0);
+		break;
+	}
 	case 4:  classics_audio_fade(AUDIO_CH_BGM, vm_expr_param(params, 2),
 				 vm_expr_param(params, 3), true); break;
 	case 5:  classics_audio_set_volume(AUDIO_CH_BGM, vm_expr_param(params, 1)); break;

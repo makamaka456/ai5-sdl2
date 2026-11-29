@@ -132,6 +132,7 @@ const char *config_ini_get(const char *section, const char *key);
 void config_ini_set(const char *section, const char *key, const char *value);
 
 extern bool yuno_eng;
+extern bool yuno_voice_off;
 
 void restart(void);
 

@@ -188,11 +188,106 @@ public class LauncherActivity extends Activity {
         if (f == null)
             return "ja";
         File dir = new File(f);
+        // the chosen executable tells the version (e.g. AIWINK.EXE = Korean
+        // Shuusaku, AI5ENG_VOICE.exe = English YU-NO)
+        String exe = exeOf(game);
+        if (!exe.isEmpty()) {
+            String base = baseName(exe).toLowerCase();
+            if (englishMarker(game) != null && base.startsWith("ai5eng"))
+                return "en";
+            if (GAMES[game][0].equals("yuno"))
+                return detectKorean(game, dir) ? "ko" : "ja";
+            if (!GAMES[game][3].isEmpty())
+                return base.startsWith(baseName(GAMES[game][3]).toLowerCase()) ? "ko" : "ja";
+        }
         if (detectKorean(game, dir))
             return "ko";
         if (englishMarker(game) != null && hasFile(dir, englishMarker(game)))
             return "en";
         return "ja";
+    }
+
+    private static String baseName(String name) {
+        int dot = name.lastIndexOf('.');
+        return dot > 0 ? name.substring(0, dot) : name;
+    }
+
+    // ------------------------------------------------------------ executable
+
+    // the executable to run as (setting g.<game>.exe); YU-NO defaults to the
+    // voice version (AI5WIN_VOICE.exe: Sega Saturn voices) when it is there
+    private String exeOf(int game) {
+        String v = prefs().getString(AppSettings.gk(GAMES[game][0], "exe"), null);
+        if (v != null)
+            return v;
+        String f = folderOf(game);
+        if (f != null && GAMES[game][0].equals("yuno") && hasFile(new File(f), "AI5WIN_VOICE.exe"))
+            return "AI5WIN_VOICE.exe";
+        return "";
+    }
+
+    // executables in the folder, without installers and tools
+    private static String[] gameExes(File dir) {
+        ArrayList<String> out = new ArrayList<>();
+        String[] list = dir.list();
+        if (list == null)
+            return new String[0];
+        java.util.Arrays.sort(list, String.CASE_INSENSITIVE_ORDER);
+        for (String n : list) {
+            String l = n.toLowerCase();
+            if (!l.endsWith(".exe"))
+                continue;
+            if (l.matches("^(unins.*|uninst.*|setup.*|install.*|_isdel.*|autorun.*|removepatch.*|dxwnd.*"
+                    + "|config.*|3dconfig.*|menu.*|mlist.*|dgvoodoo.*)\\.exe$"))
+                continue;
+            out.add(n);
+        }
+        return out.toArray(new String[0]);
+    }
+
+    private void chooseExe(int game) {
+        String f = folderOf(game);
+        if (f == null) {
+            status("먼저 게임 폴더를 고르세요");
+            gameSettings(game);
+            return;
+        }
+        String[] exes = gameExes(new File(f));
+        String[] names = new String[exes.length + 1];
+        names[0] = "자동 (기본)";
+        for (int i = 0; i < exes.length; i++)
+            names[i + 1] = exes[i] + exeNote(exes[i]);
+        String cur = prefs().getString(AppSettings.gk(GAMES[game][0], "exe"), null);
+        int sel = 0;
+        for (int i = 0; i < exes.length; i++) {
+            if (exes[i].equalsIgnoreCase(cur == null ? "" : cur))
+                sel = i + 1;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(GAMES[game][1] + " 실행 파일")
+                .setSingleChoiceItems(names, sel, (d, w) -> {
+                    SharedPreferences.Editor e = prefs().edit();
+                    if (w == 0)
+                        e.remove(AppSettings.gk(GAMES[game][0], "exe"));
+                    else
+                        e.putString(AppSettings.gk(GAMES[game][0], "exe"), exes[w - 1]);
+                    e.commit();
+                    d.dismiss();
+                    adapter.notifyDataSetChanged();
+                    gameSettings(game);
+                })
+                .setNegativeButton("취소", (d, w) -> gameSettings(game))
+                .show();
+    }
+
+    private static String exeNote(String exe) {
+        String l = baseName(exe).toLowerCase();
+        if (l.equals("ai5win_voice")) return "  (음성판)";
+        if (l.equals("ai5w2x_voice")) return "  (2배·음성판)";
+        if (l.equals("ai5w2x")) return "  (2배)";
+        if (l.equals("ai5eng_voice")) return "  (영문·음성판)";
+        if (l.equals("ai5eng")) return "  (영문)";
+        return "";
     }
 
     private static String langName(String l) {
@@ -277,14 +372,10 @@ public class LauncherActivity extends Activity {
             else
                 startGame(pos);
         });
-        list.setOnItemLongClickListener((p, v, pos, id) -> {
-            editGame(pos);
-            return true;
-        });
         root.addView(list, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
 
         TextView hint = new TextView(this);
-        hint.setText("[설정] = 그 게임의 화면 비율·배경화면·가상 버튼·키맵핑. 길게 누르면 폴더 바꾸기·지정 해제.\n"
+        hint.setText("[설정] = 그 게임의 폴더·실행 파일·화면 비율·배경화면·가상 버튼·키맵핑.\n"
                 + "게임 중: 터치 = 클릭, 0.5초 누르기·두 손가락 탭·뒤로 가기 = 오른쪽 클릭(메뉴/취소).");
         hint.setTextColor(0xFF999999);
         hint.setTextSize(12);
@@ -507,6 +598,7 @@ public class LauncherActivity extends Activity {
         String gameArg = GAMES[game][0] + (rl.equals("ko") ? "-korean" : rl.equals("en") ? "-eng" : "");
         i.putExtra(GameActivity.EXTRA_ARGS, new String[] { "--game=" + gameArg });
         i.putExtra(GameActivity.EXTRA_GAME, GAMES[game][0]);
+        i.putExtra(GameActivity.EXTRA_EXE, exeOf(game));
         startActivity(i);
     }
 
@@ -537,6 +629,9 @@ public class LauncherActivity extends Activity {
                 noteText = englishMarker(pos) != null ? "한글판·영문판·일본어판 자동 감지"
                         : "한글판·일본어판 자동 감지";
         }
+        String exe = folder != null ? exeOf(pos) : "";
+        if (!exe.isEmpty())
+            noteText = (noteText.isEmpty() ? "" : noteText + " · ") + exe;
         String note = noteText.isEmpty() ? "" : "  (" + noteText + ")";
         t2.setText((folder != null ? folder : "폴더 미지정 — 눌러서 게임 폴더 고르기") + note);
         t2.setTextSize(12);
@@ -562,7 +657,11 @@ public class LauncherActivity extends Activity {
             if (!AppSettings.btnCfg(this, id, d[0]).hidden)
                 shown++;
         }
+        String folder = folderOf(game);
+        String exe = exeOf(game);
         String[] items = {
+            "게임 폴더 변경  (" + (folder != null ? folder : "지정 안 됨") + ")",
+            "게임 실행 파일 변경  (" + (exe.isEmpty() ? "자동" : exe) + ")",
             "화면 비율:  " + (stretch ? "16:9 꽉 채우기" : "4:3 원래 비율") + "  (누르면 바꾸기)",
             hasBg ? "배경화면 바꾸기 (4:3일 때 양옆)" : "배경화면 고르기 (4:3일 때 양옆)",
             hasBg ? "배경화면 없애기" : "배경화면 없애기  (지금 없음)",
@@ -580,7 +679,16 @@ public class LauncherActivity extends Activity {
         };
         new AlertDialog.Builder(this)
                 .setTitle(GAMES[game][1] + " 설정")
-                .setItems(items, (d, which) -> {
+                .setItems(items, (d, which0) -> {
+                    if (which0 == 0) {
+                        editGame(game);
+                        return;
+                    }
+                    if (which0 == 1) {
+                        chooseExe(game);
+                        return;
+                    }
+                    int which = which0 - 2;
                     switch (which) {
                     case 0:
                         AppSettings.setStretch(this, id, !stretch);
