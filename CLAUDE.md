@@ -257,7 +257,7 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/ai5 <게임폴더>
 
 
 ## 최근 상태 (2026-11-28, /clear 전 정리)
-- 마지막 정식 릴리즈: **v1.0** (versionCode 10, 2026-11-28). YU-NO 한글판·한 줄 합치기, 애자매 빈칸, 꽃과뱀 평면도 클릭·call 장면 저장. 폰 확인 대기
+- 마지막 정식 릴리즈: **v1.1** (versionCode 11, 2026-11-29). [설정]에 게임 폴더·실행 파일 변경, 길게 누르기 메뉴 없앰, YU-NO 음성판 기본·전용 가상 버튼. 폰 확인 대기
 - 검수 방법 노하우 문서(Claude Docs): https://claude.ai/artifact/LgSy2R9eEG6WVg6iyeAxjF
 - 전역 스킬: `tools/global-skills/game-port-qa`(가검수·진검수·실검수), `tools/global-skills/ai5-new-game`(elf 게임 추가 방법). 사용자가 https://claude.ai/customize/skills 에 zip으로 올리는 중
 - 환경 '엘프런처' 설정 스크립트(새 방 시작 때 자동 설치): pillow·numpy·pefile·capstone·keystone, hanpatch·hancharacter, apktool·adb, jadx 1.5.1, uber-apk-signer 1.3.0, Ghidra 11.2.1(`/opt/kr-tools`, `analyzeHeadless`), rea, 스킬 11개(~/.claude/skills), 공통 규칙(~/.claude/CLAUDE.md). craft-anything·emucap은 소스 빌드(약 20분)라 빠짐 — 필요하면 `git clone` 후 `cargo build --release`
@@ -271,3 +271,9 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/ai5 <게임폴더>
 - **꽃과뱀**: call 장면 저장(CALL%03u.dat), 평면도 클릭 이동(sub_map.a6) — `docs/handoff-hanahebi-ko.md` 8장
 - **노노무라·드래곤나이트4**: 포팅 수준 → 대략 분석만 `docs/analysis-nonomura-dk4-ko.md`. 노노무라 한글 글자표는 NonoKR.dll에서 실행 때 읽음(`sjis_remap_load_nonokr`)
 - Beyond·Shangrlia는 런처 목록에 있지만 엔진에서 BUILD_DEBUG일 때만 켜져 릴리즈 빌드에서는 "not supported" (미해결)
+
+## 2026-11-29 작업
+- **YU-NO 키** (대본 904개 + PC 확인): 대본이 직접 보는 키는 0 결정·1 취소·7 Ctrl뿐. 메뉴(menuexec)는 Enter=항목, ESC/오른쪽 클릭=하위 메뉴 닫기(proc 33), ↑↓←→=proc 34~37, Ctrl 넘기기, Shift 효과 빨리. 저장·분기맵·설정·종료는 명령 메뉴 "시스템" 항목(키 아님). 지난 대사·창 숨기기 없음. 런처 YU-NO 버튼: 뒤로(ESC)·넘기기·⚙ (+숨김 Shift·결정·방향키), 패드 B/START 뒤로·X 넘기기·R1 Shift
+- **YU-NO 음성판**: AI5WIN_VOICE.exe(11KB)가 madCHook으로 oggjack.dll을 넣어 CreateFileA를 가로챔 → 이름에 voice와 .ogg … 대본은 se_play("VOICE_A\\NNNN.wav") (VOICE_A/B/C, 3만여 개), 파일은 .ogg. 우리 엔진은 asset_fs_load가 .wav 없으면 .ogg로 읽음(원래 영문판용). 엔진 환경 변수 `AI5_EXE`(런처가 고른 실행 파일)가 YU-NO에서 _VOICE가 없으면 VOICE_* 재생 안 함(`yuno_voice_off`, classics.c). strace로 확인: 음성판 VOICE_A/6879.ogg 등 150회, 일반판 0회
+- **런처**: 목록 길게 누르기 메뉴 삭제, [설정] 맨 위 "게임 폴더 변경"·"게임 실행 파일 변경"(`g.<게임>.exe`, YU-NO 기본 AI5WIN_VOICE.exe). 언어 자동이면 실행 파일로 판 결정(마커 INI 이름으로 시작하면 한글판, AI5ENG*=영문)
+- 쉐이더(.slangp): 사용자와 논의 중. KairoDos(`makamaka456/KairoDos`, 하위 shared=MrJackSpade/Kairo)가 librashader 0.11.0(MPL-2.0/GPL-3.0)을 안드로이드 GL로 씀(zip을 앱 안에 풀어 경로로 불러옴). 우리는 모든 파일 접근 권한이 있어 .slangp 실제 경로를 바로 넘기면 됨. 예상 3~4일
