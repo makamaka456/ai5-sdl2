@@ -156,33 +156,37 @@ static bool debug_on(const char *name)
  */
 static uint8_t *alpha_plane[GFX_NR_SURFACES];
 
+// surface size (surface 7 is bigger than the screen); alpha planes use it too
+static int SW(unsigned i) { return gfx_get_surface(i)->w; }
+static int SH(unsigned i) { return gfx_get_surface(i)->h; }
+
 static uint8_t *alpha_get(unsigned i)
 {
 	if (i >= GFX_NR_SURFACES)
 		return NULL;
 	if (!alpha_plane[i]) {
-		alpha_plane[i] = xmalloc(SCREEN_W * SCREEN_H);
-		memset(alpha_plane[i], 255, SCREEN_W * SCREEN_H);
+		alpha_plane[i] = xmalloc(SW(i) * SH(i));
+		memset(alpha_plane[i], 255, SW(i) * SH(i));
 	}
 	return alpha_plane[i];
 }
 
-static bool clip(int *x, int *y, int *w, int *h)
+static bool clip(unsigned i, int *x, int *y, int *w, int *h)
 {
 	if (*x < 0) { *w += *x; *x = 0; }
 	if (*y < 0) { *h += *y; *y = 0; }
-	if (*x + *w > SCREEN_W) *w = SCREEN_W - *x;
-	if (*y + *h > SCREEN_H) *h = SCREEN_H - *y;
+	if (*x + *w > SW(i)) *w = SW(i) - *x;
+	if (*y + *h > SH(i)) *h = SH(i) - *y;
 	return *w > 0 && *h > 0;
 }
 
 static void alpha_fill(int x, int y, int w, int h, unsigned i, uint8_t a)
 {
 	uint8_t *d = alpha_get(i);
-	if (!d || !clip(&x, &y, &w, &h))
+	if (!d || !clip(i, &x, &y, &w, &h))
 		return;
 	for (int row = 0; row < h; row++)
-		memset(d + (y + row) * SCREEN_W + x, a, w);
+		memset(d + (y + row) * SW(i) + x, a, w);
 }
 
 // copy alpha; with `masked`, only where the source color is not the mask color
@@ -196,11 +200,11 @@ static void alpha_copy(int sx, int sy, int w, int h, unsigned src, int dx, int d
 	uint32_t mask = mem_get_sysvar32(mes_sysvar32_mask_color);
 	for (int row = 0; row < h; row++) {
 		int ys = sy + row, yd = dy + row;
-		if (ys < 0 || ys >= SCREEN_H || yd < 0 || yd >= SCREEN_H)
+		if (ys < 0 || ys >= SH(src) || yd < 0 || yd >= SH(dst))
 			continue;
 		for (int col = 0; col < w; col++) {
 			int xs = sx + col, xd = dx + col;
-			if (xs < 0 || xs >= SCREEN_W || xd < 0 || xd >= SCREEN_W)
+			if (xs < 0 || xs >= SW(src) || xd < 0 || xd >= SW(dst))
 				continue;
 			if (masked) {
 				uint8_t *p = (uint8_t*)ss->pixels + ys * ss->pitch
@@ -211,7 +215,7 @@ static void alpha_copy(int sx, int sy, int w, int h, unsigned src, int dx, int d
 				if (c == (mask & 0xffffff))
 					continue;
 			}
-			d[yd * SCREEN_W + xd] = s[ys * SCREEN_W + xs];
+			d[yd * SW(dst) + xd] = s[ys * SW(src) + xs];
 		}
 	}
 }
@@ -260,8 +264,8 @@ static void overlay_blend(SDL_Surface *ov, unsigned src, int sx, int sy, int w, 
 	if (sy < 0) { h += sy; dy -= sy; sy = 0; }
 	if (dx < 0) { w += dx; sx -= dx; dx = 0; }
 	if (dy < 0) { h += dy; sy -= dy; dy = 0; }
-	if (sx + w > SCREEN_W) w = SCREEN_W - sx;
-	if (sy + h > SCREEN_H) h = SCREEN_H - sy;
+	if (sx + w > SW(src)) w = SW(src) - sx;
+	if (sy + h > SH(src)) h = SH(src) - sy;
 	if (dx + w > ov->w) w = ov->w - dx;
 	if (dy + h > ov->h) h = ov->h - dy;
 	if (w <= 0 || h <= 0)
@@ -271,7 +275,7 @@ static void overlay_blend(SDL_Surface *ov, unsigned src, int sx, int sy, int w, 
 	SDL_LockSurface(s);
 	SDL_LockSurface(ov);
 	for (int row = 0; row < h; row++) {
-		const uint8_t *ap = a + (sy + row) * SCREEN_W + sx;
+		const uint8_t *ap = a + (sy + row) * SW(src) + sx;
 		uint8_t *sp = (uint8_t*)s->pixels + (sy + row) * s->pitch;
 		uint32_t *dp = (uint32_t*)((uint8_t*)ov->pixels + (dy + row) * ov->pitch) + dx;
 		for (int col = 0; col < w; col++) {
@@ -367,7 +371,7 @@ static void msgwin_frame_init(void)
 	unsigned cr = ini_int("Msg", "Red", 0), cgr = ini_int("Msg", "Green", 0);
 	unsigned cb = ini_int("Msg", "Blue", 0), ca = ini_int("Msg", "Alpha", 128);
 	uint8_t *a = alpha_get(7);
-	memset(a, 0, SCREEN_W * 88);
+	memset(a, 0, SW(7) * SH(7));
 	if (!cg->palette) {
 		uint8_t *p = cg->pixels;
 		for (unsigned y = 0; y < cg->metrics.h; y++) {
@@ -379,8 +383,8 @@ static void msgwin_frame_init(void)
 					al = ca;
 				}
 				p[3] = 255;
-				if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
-					a[py * SCREEN_W + px] = al;
+				if (px >= 0 && px < SW(7) && py >= 0 && py < SH(7))
+					a[py * SW(7) + px] = al;
 			}
 		}
 	}
@@ -465,13 +469,7 @@ static void nonomura_regions(struct param_list *params)
 		log_unimplemented("System.function", 21, params);
 		return;
 	}
-	if (op == 3 && id == 1) {
-		// (3, 1, x, y, w, h) in LIBLARY sub 5 moves the highlight line
-		regions[1].x1 = (int16_t)param_or(params, 2, 0);
-		regions[1].y1 = (int16_t)param_or(params, 3, 0);
-		regions[1].x2 = regions[1].x1 + (int16_t)param_or(params, 4, 0);
-		regions[1].y2 = regions[1].y1 + (int16_t)param_or(params, 5, 0);
-	} else if (op == 4) {
+	if (op == 4) {
 		regions[id].x1 = (int16_t)param_or(params, 2, 0);
 		regions[id].y1 = (int16_t)param_or(params, 3, 0);
 		regions[id].x2 = (int16_t)param_or(params, 4, 0);
@@ -522,7 +520,7 @@ static void big_pic_set(unsigned dst, struct cg *cg)
 		SDL_FreeSurface(big_pic[dst]);
 		big_pic[dst] = NULL;
 	}
-	if (!cg || cg->palette || (cg->metrics.w <= SCREEN_W && cg->metrics.h <= SCREEN_H))
+	if (!cg || cg->palette || (cg->metrics.w <= (unsigned)SW(dst) && cg->metrics.h <= (unsigned)SH(dst)))
 		return;
 	SDL_Surface *tmp = SDL_CreateRGBSurfaceWithFormatFrom(cg->pixels, cg->metrics.w,
 			cg->metrics.h, 32, cg->metrics.w * 4, SDL_PIXELFORMAT_RGBA32);
@@ -758,8 +756,8 @@ static void load_picture(const char *name, unsigned dst, bool pos, int x, int y)
 		for (unsigned yy = 0; yy < cg->metrics.h; yy++) {
 			for (unsigned xx = 0; xx < cg->metrics.w; xx++, p += 4) {
 				int ax_ = cg->metrics.x + xx, ay = cg->metrics.y + yy;
-				if (a && ax_ >= 0 && ax_ < SCREEN_W && ay >= 0 && ay < SCREEN_H)
-					a[ay * SCREEN_W + ax_] = p[3];
+				if (a && ax_ >= 0 && ax_ < SW(dst) && ay >= 0 && ay < SH(dst))
+					a[ay * SW(dst) + ax_] = p[3];
 				p[3] = 255;
 			}
 		}
@@ -850,8 +848,8 @@ static void blend_alpha_over(int sx, int sy, int w, int h, unsigned src, int dx,
 	if (sy < 0) { h += sy; dy -= sy; sy = 0; }
 	if (dx < 0) { w += dx; sx -= dx; dx = 0; }
 	if (dy < 0) { h += dy; sy -= dy; dy = 0; }
-	w = min(w, min(SCREEN_W - sx, SCREEN_W - dx));
-	h = min(h, min(SCREEN_H - sy, SCREEN_H - dy));
+	w = min(w, min(SW(src) - sx, SW(dst) - dx));
+	h = min(h, min(SH(src) - sy, SH(dst) - dy));
 	if (w <= 0 || h <= 0)
 		return;
 	unsigned bpp = s->format->BytesPerPixel;
@@ -861,7 +859,7 @@ static void blend_alpha_over(int sx, int sy, int w, int h, unsigned src, int dx,
 	for (int row = 0; row < h; row++) {
 		uint8_t *sp = (uint8_t*)s->pixels + (sy + row) * s->pitch + sx * bpp;
 		uint8_t *dp = (uint8_t*)d->pixels + (dy + row) * d->pitch + dx * bpp;
-		const uint8_t *ap = a + (sy + row) * SCREEN_W + sx;
+		const uint8_t *ap = a + (sy + row) * SW(src) + sx;
 		for (int col = 0; col < w; col++) {
 			unsigned al = ap[col];
 			for (unsigned k = 0; k < bpp && k < 3; k++)
@@ -888,6 +886,8 @@ static void nonomura_graphics(struct param_list *params)
 	unsigned dst = param_or(params, 8, 0);
 	unsigned dsurf = mem_get_sysvar16(mes_sysvar16_dst_surface);
 	uint32_t mask = mem_get_sysvar32(mes_sysvar32_mask_color);
+	if (debug_on("NN_DEBUG_GFX"))
+		NOTICE("[11] op %u (%d,%d %dx%d) s%u -> (%d,%d) s%u", op, sx, sy, w, h, src, dx, dy, dst);
 	switch (op) {
 	case 0:
 		gfx_copy(sx, sy, w, h, src, dx, dy, dst);
@@ -975,7 +975,7 @@ static void draw_text_alpha(const char *text)
 	int y1 = max(mem_get_sysvar16(mes_sysvar16_text_end_y) + fh, cy0 + fh);
 	int rx = 0, ry = cy0, rw = SCREEN_W, rh = y1 - cy0;
 	(void)x0; (void)x1;
-	if (!clip(&rx, &ry, &rw, &rh)) {
+	if (!clip(dst, &rx, &ry, &rw, &rh)) {
 		vm_draw_text(text, 1);
 		return;
 	}
@@ -1010,7 +1010,7 @@ static void draw_text_alpha(const char *text)
 			if ((px & 0xffffff) == (key & 0xffffff) || (px & 0xffffff) == (bg & 0xffffff))
 				continue;
 			memcpy(dp + x * bpp, sp + x * bpp, bpp);
-			a[y * SCREEN_W + x] = 255;
+			a[y * SW(dst) + x] = 255;
 		}
 	}
 	SDL_UnlockSurface(d);
@@ -1462,17 +1462,80 @@ static void nonomura_read_flags(struct param_list *params)
 {
 	switch (param_or(params, 0, 0)) {
 	case 0: case 1: case 2: case 3: break;
-	case 4: mem_set_var16(18, 0); break;
+	case 4: mem_set_var16(18, debug_on("NN_DEBUG_READALL") ? 1 : 0); break;
 	default: log_unimplemented("System.function", 26, params);
+	}
+}
+
+/*
+ * [15] (x, y, offset): hit test against an area table in file data
+ * (AI5WIN.exe 0x40f9d0): records of u16 {id, x1, y1, x2, y2}, inclusive,
+ * ending with id 0xffff -> var16[18] = id of the first hit, or 0xffff.
+ */
+static void nonomura_sys15(struct param_list *params)
+{
+	unsigned x = param_or(params, 0, 0);
+	unsigned y = param_or(params, 1, 0);
+	uint32_t off = param_or(params, 2, 0);
+	uint16_t result = 0xffff;
+	for (; off + 10 <= MEMORY_FILE_DATA_SIZE; off += 10) {
+		const uint8_t *r = memory.file_data + off;
+		uint16_t id = le_get16(r, 0);
+		if (id == 0xffff)
+			break;
+		if (x >= le_get16(r, 2) && x <= le_get16(r, 6)
+				&& y >= le_get16(r, 4) && y <= le_get16(r, 8)) {
+			result = id;
+			break;
+		}
+	}
+	if (debug_on("NN_DEBUG_HIT"))
+		NOTICE("hit (%u,%u) -> %x", x, y, result);
+	mem_set_var16(18, result);
+}
+
+static unsigned proc_sp;
+/*
+ * [28] (AI5WIN.exe 0x41f1f0): sets the application's request (+0x98) that
+ * the main loop handles: 0 -> 0x40 back to the title, 1 -> 0x10 quit,
+ * 2 -> 0x20 the settings dialog (also the window menu bar commands,
+ * 0x40b3f0). Used by the system menu (LIBLARY sub 6).
+ */
+static void nonomura_sys28(struct param_list *params)
+{
+	switch (vm_expr_param(params, 0)) {
+	case 0:
+		for (unsigned i = 0; i < NR_REGIONS; i++)
+			regions[i].visible = false;
+		for (unsigned k = 0; k < AX_STREAMS; k++) {
+			ax[k].state = 0xff;
+			ax[k].running = false;
+		}
+		proc_sp = 0;
+		audio_stop(AUDIO_CH_BGM);
+		audio_se_stop(0);
+		audio_voice_stop(0);
+		regions_compose();
+		vm_load_mes("main.mes");
+		vm_flag_on(FLAG_RETURN);
+		break;
+	case 1:
+		if (gfx_confirm_quit())
+			sys_exit(0);
+		break;
+	case 2:
+		// TODO (N3-3): settings screen
+		log_unimplemented("System.function", 28, params);
+		break;
+	default:
+		log_unimplemented("System.function", 28, params);
 	}
 }
 
 #define SYS_LOG(n) static void nonomura_sys##n(struct param_list *params) \
 	{ log_unimplemented("System.function", n, params); }
-SYS_LOG(15)
 SYS_LOG(22)
 SYS_LOG(23)
-SYS_LOG(28)
 
 /*
  * Util (AI5WIN.exe 0x411330), (n, ...):
@@ -1512,7 +1575,7 @@ static void util_mask_wipe(struct param_list *params)
 	char name[16];
 	snprintf(name, sizeof(name), "%02u.bin", mask_no);
 	struct archive_data *msk = asset_data_load(name);
-	if (!msk || msk->size < 640 * 480 || !clip(&x, &y, &w, &h)) {
+	if (!msk || msk->size < 640 * 480 || !clip(0, &x, &y, &w, &h)) {
 		if (msk)
 			archive_data_release(msk);
 		gfx_copy(0, 0, 640, 480, BACK_SURFACE, 0, 0, 0);
@@ -1810,9 +1873,9 @@ static void nonomura_init(void)
 	for (unsigned i = 0; i < NR_SURFACES; i++)
 		alpha_get(i);
 	// the window background is transparent until text is drawn
-	memset(alpha_get(6), 0, SCREEN_W * SCREEN_H);
-	memset(alpha_get(3), 0, SCREEN_W * SCREEN_H);
-	memset(alpha_get(7), 0, SCREEN_W * SCREEN_H);
+	memset(alpha_get(6), 0, SW(6) * SH(6));
+	memset(alpha_get(3), 0, SW(3) * SH(3));
+	memset(alpha_get(7), 0, SW(7) * SH(7));
 }
 
 static void nonomura_game_update(void)
@@ -1821,10 +1884,40 @@ static void nonomura_game_update(void)
 	nonomura_update();
 }
 
+/*
+ * 0x19 / 0x1a: LIBLARY wraps every call of a sub that defines its own
+ * procedures and runs menuexec (subs 6, 32, 34) with these, so the caller's
+ * menu keeps working afterwards: save / restore the procedure table.
+ * (Inferred from the scripts; the original handlers are methods +0x58/+0x5c
+ * of the interpreter object, not identified.)
+ */
+#define NR_PROC_STACK 8
+static struct vm_pointer proc_stack[NR_PROC_STACK][VM_MAX_PROCEDURES];
+static unsigned proc_sp;
+
+static void stmt_push_procedures(void)
+{
+	if (proc_sp >= NR_PROC_STACK) {
+		WARNING("nonomura: procedure stack overflow");
+		return;
+	}
+	memcpy(proc_stack[proc_sp++], vm.procedures, sizeof(vm.procedures));
+}
+
+static void stmt_pop_procedures(void)
+{
+	if (!proc_sp) {
+		WARNING("nonomura: procedure stack underflow");
+		return;
+	}
+	memcpy(vm.procedures, proc_stack[--proc_sp], sizeof(vm.procedures));
+}
+
 struct game game_nonomura = {
 	.id = GAME_NONOMURA,
 	.surface_sizes = {
 		[0 ... NR_SURFACES - 1] = { 640, 480 },
+		[7] = { 840, 581 }, // mwaku.gcc: window frame, choice lines, menu buttons
 		[NR_SURFACES ... 19] = { 0, 0 },
 	},
 	.bpp = 24,
@@ -1871,8 +1964,8 @@ struct game game_nonomura = {
 		[0x16] = vm_stmt_set_var32_const8,
 		[0x17] = nonomura_stmt_save_point,
 		[0x18] = nonomura_stmt_jump_save_point,
-		[0x19] = vm_stmt_nop,
-		[0x1a] = vm_stmt_nop,
+		[0x19] = stmt_push_procedures,
+		[0x1a] = stmt_pop_procedures,
 		[0x1b] = vm_stmt_skip_params,
 		[0x1c] = vm_stmt_defsub,
 		[0x1d] = vm_stmt_callsub,
