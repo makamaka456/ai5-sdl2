@@ -1,6 +1,6 @@
 # elf 게임 안드로이드 런처 — 작업 규칙
 
-> **새 방(세션)이면 먼저 `docs/handoff-hanahebi-ko.md`(인계·노하우·앞으로 할 일)를 읽는다.** 작업 공간 준비·원본 비교 시험·릴리즈는 스킬 `elf-setup`·`hanahebi-verify`·`launcher-release`(`.claude/skills/`), 시험 스크립트는 `tools/test/`.
+> **새 방(세션)이면 먼저 `docs/handoff-hanahebi-ko.md`(인계·노하우·앞으로 할 일)를 읽는다.** 쉐이더(.slangp) 작업은 `docs/handoff-shader-ko.md`. 작업 공간 준비·원본 비교 시험·릴리즈는 스킬 `elf-setup`·`hanahebi-verify`·`launcher-release`(`.claude/skills/`), 시험 스크립트는 `tools/test/`.
 
 ## 목표
 - 기존 한글패치 지원 게임 + 꽃과뱀(花と蛇, 2005, AI5WIN) 같은 새 elf 게임을 고를 수 있는 안드로이드 런처 APK를 직접 빌드한다.
@@ -276,4 +276,4 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/ai5 <게임폴더>
 - **YU-NO 키** (대본 904개 + PC 확인): 대본이 직접 보는 키는 0 결정·1 취소·7 Ctrl뿐. 메뉴(menuexec)는 Enter=항목, ESC/오른쪽 클릭=하위 메뉴 닫기(proc 33), ↑↓←→=proc 34~37, Ctrl 넘기기, Shift 효과 빨리. 저장·분기맵·설정·종료는 명령 메뉴 "시스템" 항목(키 아님). 지난 대사·창 숨기기 없음. 런처 YU-NO 버튼: 뒤로(ESC)·넘기기·⚙ (+숨김 Shift·결정·방향키), 패드 B/START 뒤로·X 넘기기·R1 Shift
 - **YU-NO 음성판**: AI5WIN_VOICE.exe(11KB)가 madCHook으로 oggjack.dll을 넣어 CreateFileA를 가로챔 → 이름에 voice와 .ogg … 대본은 se_play("VOICE_A\\NNNN.wav") (VOICE_A/B/C, 3만여 개), 파일은 .ogg. 우리 엔진은 asset_fs_load가 .wav 없으면 .ogg로 읽음(원래 영문판용). 엔진 환경 변수 `AI5_EXE`(런처가 고른 실행 파일)가 YU-NO에서 _VOICE가 없으면 VOICE_* 재생 안 함(`yuno_voice_off`, classics.c). strace로 확인: 음성판 VOICE_A/6879.ogg 등 150회, 일반판 0회
 - **런처**: 목록 길게 누르기 메뉴 삭제, [설정] 맨 위 "게임 폴더 변경"·"게임 실행 파일 변경"(`g.<게임>.exe`, YU-NO 기본 AI5WIN_VOICE.exe). 언어 자동이면 실행 파일로 판 결정(마커 INI 이름으로 시작하면 한글판, AI5ENG*=영문)
-- 쉐이더(.slangp): 사용자와 논의 중. KairoDos(`makamaka456/KairoDos`, 하위 shared=MrJackSpade/Kairo)가 librashader 0.11.0(MPL-2.0/GPL-3.0)을 안드로이드 GL로 씀(zip을 앱 안에 풀어 경로로 불러옴). 우리는 모든 파일 접근 권한이 있어 .slangp 실제 경로를 바로 넘기면 됨. 예상 3~4일
+- 쉐이더(.slangp): **방식 1(librashader, .slangp 파일 직접 고르기, arm64만) 확정, orca에서 진행** → 인계 문서 `docs/handoff-shader-ko.md`. KairoDos(`makamaka456/KairoDos`, 하위 shared=MrJackSpade/Kairo)가 참고 구현
