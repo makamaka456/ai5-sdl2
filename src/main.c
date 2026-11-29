@@ -528,6 +528,9 @@ static void set_game(const char *name)
 	case GAME_HANAHEBI:
 		game = &game_hanahebi;
 		break;
+	case GAME_NONOMURA:
+		game = &game_nonomura;
+		break;
 	default:
 		sys_error("Game \"%s\" not supported", name);
 	}

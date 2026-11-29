@@ -1,0 +1,1924 @@
+/* Copyright (C) 2026 makamaka456
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, see <http://gnu.org/licenses/>.
+ */
+
+/*
+ * Nonomura Byouin no Hitobito (野々村病院の人々, XP edition, AI5WIN.exe).
+ *
+ * Same script format and mostly the same system calls as Hana to Hebi
+ * (hanahebi.c, compared machine code in docs/handoff-nonomura-ko.md), with
+ * a smaller variable area and its own overlay regions (System.function[21]).
+ *
+ * Surfaces (from the scripts and AI5WIN.exe):
+ *   0 screen, 1 background, 2/4/5 work, 3 choice list, 6 message window
+ *   text (bands of 88 lines: 0 = text, 88 = shown copy / highlighted, 176
+ *   = pressed), 7 message window frame (rows 0..87) and choice buttons,
+ *   10 back buffer, 11 previous screen. Surfaces have an alpha plane
+ *   (AI5WIN.exe keeps it at +0x14 of each surface).
+ */
+
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+#include "nulib.h"
+#include "nulib/little_endian.h"
+#include "nulib/file.h"
+#include "ai5/arc.h"
+#include "ai5/cg.h"
+#include "ai5/game.h"
+#include "ai5/mes.h"
+
+#include "ai5.h"
+#include "asset.h"
+#include "audio.h"
+#include "cursor.h"
+#include "encoding.h"
+#include "game.h"
+#include "gfx.h"
+#include "gfx_private.h"
+#include "input.h"
+#include "memory.h"
+#include "menu.h"
+#include "savedata.h"
+#include "sys.h"
+#include "vm.h"
+#include "vm_private.h"
+
+// mem16 layout (AI5WIN.exe 0x405770; same order as Hana to Hebi, var4 is half)
+#define MES_NAME_SIZE 0x80
+#define VAR4_SIZE     0x1000
+#define VAR4_OFF      MES_NAME_SIZE              // 0x0080
+#define SV16_PTR_OFF  (VAR4_OFF + VAR4_SIZE)     // 0x1080
+#define VAR16_OFF     (SV16_PTR_OFF + 4)         // 0x1084
+#define SYSVAR16_OFF  (VAR16_OFF + 26 * 2)       // 0x10b8
+#define VAR32_OFF     (SYSVAR16_OFF + 26 * 2)    // 0x10ec
+#define SYSVAR32_OFF  (VAR32_OFF + 26 * 4)       // 0x1154
+#define HEAP_OFF      0x1310                     // sysvar16[0] in AI5WIN.exe
+#define ARGS_OFF      0x3000
+#define MEM16_SIZE    (ARGS_OFF + VM_MAX_ARGS * 4)
+
+_Static_assert(SYSVAR16_OFF == 0x10b8);
+_Static_assert(SYSVAR32_OFF == 0x1154);
+_Static_assert(MEM16_SIZE <= MEMORY_MEM16_MAX_SIZE);
+
+#define SCREEN_W 640
+#define SCREEN_H 480
+#define BACK_SURFACE   10
+#define PREV_SURFACE   11
+#define FADE_SURFACE   12
+#define TEXT_SURFACE   13 // scratch for drawing text (learns the alpha)
+#define TITLE_SURFACE  14 // title menu buttons (region 7)
+#define NR_SURFACES    15
+
+static uint32_t param_or(struct param_list *params, unsigned i, uint32_t def)
+{
+	if (i >= params->nr_params || params->params[i].type != MES_PARAM_EXPRESSION)
+		return def;
+	return params->params[i].val;
+}
+
+static const char *str_param(struct param_list *params, unsigned i)
+{
+	if (i < params->nr_params && params->params[i].type == MES_PARAM_STRING)
+		return params->params[i].str;
+	return "";
+}
+
+// a name, or "" plus a memory address (names kept by the screen records)
+static const char *name_param(struct param_list *params, unsigned i, unsigned ptr_i)
+{
+	const char *s = str_param(params, i);
+	if (s[0] || ptr_i >= params->nr_params
+			|| params->params[ptr_i].type != MES_PARAM_EXPRESSION)
+		return s;
+	uint32_t off = params->params[ptr_i].val;
+	if (!off || off >= sizeof(struct memory) - 32)
+		return s;
+	return (const char*)memory_raw + off;
+}
+
+static void set_result(uint32_t v)
+{
+	mem_set_var32(18, v);
+}
+
+static void log_unimplemented(const char *what, unsigned no, struct param_list *params)
+{
+	static uint32_t seen[1024];
+	static unsigned nr_seen = 0;
+	unsigned first = (params->nr_params && params->params[0].type == MES_PARAM_EXPRESSION)
+		? params->params[0].val : 0xffff;
+	uint32_t key = (what[0] << 24) ^ (no << 12) ^ (first & 0xfff);
+	for (unsigned i = 0; i < nr_seen; i++) {
+		if (seen[i] == key)
+			return;
+	}
+	if (nr_seen < 1024)
+		seen[nr_seen++] = key;
+	string s = string_new("");
+	for (unsigned i = 0; i < params->nr_params; i++) {
+		if (i)
+			s = string_concat_cstring(s, ",");
+		if (params->params[i].type == MES_PARAM_STRING)
+			s = string_concat_fmt(s, "\"%s\"", params->params[i].str);
+		else
+			s = string_concat_fmt(s, "%u", params->params[i].val);
+	}
+	WARNING("nonomura: %s[%u](%s) not implemented", what, no, s);
+	string_free(s);
+}
+
+static bool debug_on(const char *name)
+{
+	const char *v = getenv(name);
+	return v && *v && *v != '0';
+}
+
+/*
+ * Alpha planes. AI5WIN.exe keeps an 8-bit alpha value per pixel next to the
+ * colors of each surface; [11] ops 8-13, Util 6 and 32-bit pictures use it,
+ * and the overlay regions are blended with it.
+ */
+static uint8_t *alpha_plane[GFX_NR_SURFACES];
+
+static uint8_t *alpha_get(unsigned i)
+{
+	if (i >= GFX_NR_SURFACES)
+		return NULL;
+	if (!alpha_plane[i]) {
+		alpha_plane[i] = xmalloc(SCREEN_W * SCREEN_H);
+		memset(alpha_plane[i], 255, SCREEN_W * SCREEN_H);
+	}
+	return alpha_plane[i];
+}
+
+static bool clip(int *x, int *y, int *w, int *h)
+{
+	if (*x < 0) { *w += *x; *x = 0; }
+	if (*y < 0) { *h += *y; *y = 0; }
+	if (*x + *w > SCREEN_W) *w = SCREEN_W - *x;
+	if (*y + *h > SCREEN_H) *h = SCREEN_H - *y;
+	return *w > 0 && *h > 0;
+}
+
+static void alpha_fill(int x, int y, int w, int h, unsigned i, uint8_t a)
+{
+	uint8_t *d = alpha_get(i);
+	if (!d || !clip(&x, &y, &w, &h))
+		return;
+	for (int row = 0; row < h; row++)
+		memset(d + (y + row) * SCREEN_W + x, a, w);
+}
+
+// copy alpha; with `masked`, only where the source color is not the mask color
+static void alpha_copy(int sx, int sy, int w, int h, unsigned src, int dx, int dy,
+		unsigned dst, bool masked)
+{
+	uint8_t *s = alpha_get(src), *d = alpha_get(dst);
+	if (!s || !d || w <= 0 || h <= 0)
+		return;
+	SDL_Surface *ss = gfx_get_surface(src);
+	uint32_t mask = mem_get_sysvar32(mes_sysvar32_mask_color);
+	for (int row = 0; row < h; row++) {
+		int ys = sy + row, yd = dy + row;
+		if (ys < 0 || ys >= SCREEN_H || yd < 0 || yd >= SCREEN_H)
+			continue;
+		for (int col = 0; col < w; col++) {
+			int xs = sx + col, xd = dx + col;
+			if (xs < 0 || xs >= SCREEN_W || xd < 0 || xd >= SCREEN_W)
+				continue;
+			if (masked) {
+				uint8_t *p = (uint8_t*)ss->pixels + ys * ss->pitch
+					+ xs * ss->format->BytesPerPixel;
+				uint32_t c = (p[2] << 16) | (p[1] << 8) | p[0];
+				if (ss->format->BytesPerPixel >= 3 && ss->format->Rshift == 0)
+					c = (p[0] << 16) | (p[1] << 8) | p[2];
+				if (c == (mask & 0xffffff))
+					continue;
+			}
+			d[yd * SCREEN_W + xd] = s[ys * SCREEN_W + xs];
+		}
+	}
+}
+
+// load a CG; direct color pictures are copied (the asset cache keeps a shared one)
+static struct cg *cg_copy_direct(const char *name)
+{
+	struct cg *shared = asset_cg_load(name);
+	if (!shared || shared->palette)
+		return shared;
+	struct cg *cg = cg_alloc_direct(shared->metrics.w, shared->metrics.h);
+	cg->metrics = shared->metrics;
+	memcpy(cg->pixels, shared->pixels, shared->metrics.w * shared->metrics.h * 4);
+	cg_free(shared);
+	return cg;
+}
+
+/*
+ * Overlay regions (System.function[21], AI5WIN.exe 0x421e20 / 0x42c230).
+ * While a region is visible, every screen update blends its drawer over the
+ * screen (surface 0 itself is not changed). The drawer of the regions made by
+ * the scripts is 0x415e50, by id:
+ *   0 message window (0x415ac0): frame = surface 7 at (x, y-376), text =
+ *     surface 6 at (x, y-288), i.e. the band at 88. While var4[4001] == 1
+ *     (LIBLARY sub 25, "redraw the window") the text band 0 is first copied
+ *     to band 88 (colors and alpha).
+ *   1 highlighted line in the window (0x415d70): surface 7 at (x, y-376),
+ *     surface 6 at (x, y).
+ *   2 choice list (0x415c90): surface 3 at (x, y), only inside
+ *     x 84..556, y centered for sysvar16[21] entries of 40 lines.
+ * We draw them into overlay 0.
+ */
+#define NR_REGIONS 8
+static struct {
+	bool used, visible;
+	int x1, y1, x2, y2;
+} regions[NR_REGIONS];
+static bool regions_dirty = false;
+
+// blend a rectangle of surface `src` (with its alpha) over the overlay
+static void overlay_blend(SDL_Surface *ov, unsigned src, int sx, int sy, int w, int h,
+		int dx, int dy)
+{
+	// clip to both
+	if (sx < 0) { w += sx; dx -= sx; sx = 0; }
+	if (sy < 0) { h += sy; dy -= sy; sy = 0; }
+	if (dx < 0) { w += dx; sx -= dx; dx = 0; }
+	if (dy < 0) { h += dy; sy -= dy; dy = 0; }
+	if (sx + w > SCREEN_W) w = SCREEN_W - sx;
+	if (sy + h > SCREEN_H) h = SCREEN_H - sy;
+	if (dx + w > ov->w) w = ov->w - dx;
+	if (dy + h > ov->h) h = ov->h - dy;
+	if (w <= 0 || h <= 0)
+		return;
+	SDL_Surface *s = gfx_get_surface(src);
+	uint8_t *a = alpha_get(src);
+	SDL_LockSurface(s);
+	SDL_LockSurface(ov);
+	for (int row = 0; row < h; row++) {
+		const uint8_t *ap = a + (sy + row) * SCREEN_W + sx;
+		uint8_t *sp = (uint8_t*)s->pixels + (sy + row) * s->pitch;
+		uint32_t *dp = (uint32_t*)((uint8_t*)ov->pixels + (dy + row) * ov->pitch) + dx;
+		for (int col = 0; col < w; col++) {
+			unsigned sa = ap[col];
+			if (!sa)
+				continue;
+			uint8_t r, g, b;
+			uint32_t px = 0;
+			memcpy(&px, sp + (sx + col) * s->format->BytesPerPixel,
+					s->format->BytesPerPixel);
+			SDL_GetRGB(px, s->format, &r, &g, &b);
+			uint8_t dr, dg, db, da;
+			SDL_GetRGBA(dp[col], ov->format, &dr, &dg, &db, &da);
+			// "over": out = src*sa + dst*(1-sa)
+			unsigned oa = sa + da * (255 - sa) / 255;
+			if (!oa) {
+				dp[col] = SDL_MapRGBA(ov->format, 0, 0, 0, 0);
+				continue;
+			}
+			unsigned dw = da * (255 - sa) / 255;
+			r = (r * sa + dr * dw) / oa;
+			g = (g * sa + dg * dw) / oa;
+			b = (b * sa + db * dw) / oa;
+			dp[col] = SDL_MapRGBA(ov->format, r, g, b, oa);
+		}
+	}
+	SDL_UnlockSurface(ov);
+	SDL_UnlockSurface(s);
+}
+
+static bool rect_and(int ax1, int ay1, int ax2, int ay2, int *x1, int *y1, int *x2, int *y2)
+{
+	*x1 = max(*x1, ax1);
+	*y1 = max(*y1, ay1);
+	*x2 = min(*x2, ax2);
+	*y2 = min(*y2, ay2);
+	return *x1 < *x2 && *y1 < *y2;
+}
+
+static void region_draw(SDL_Surface *ov, unsigned id)
+{
+	int x1 = regions[id].x1, y1 = regions[id].y1, x2 = regions[id].x2, y2 = regions[id].y2;
+	switch (id) {
+	case 0:
+		if (!rect_and(0, 376, 640, 464, &x1, &y1, &x2, &y2))
+			return;
+		overlay_blend(ov, 7, x1, y1 - 376, x2 - x1, y2 - y1, x1, y1);
+		overlay_blend(ov, 6, x1, y1 - 288, x2 - x1, y2 - y1, x1, y1);
+		break;
+	case 1:
+		if (!rect_and(0, 376, 640, 464, &x1, &y1, &x2, &y2))
+			return;
+		overlay_blend(ov, 7, x1, y1 - 376, x2 - x1, y2 - y1, x1, y1);
+		overlay_blend(ov, 6, x1, y1, x2 - x1, y2 - y1, x1, y1);
+		break;
+	case 2: {
+		int n = mem_get_sysvar16(mes_sysvar16_nr_menu_entries);
+		int top = (480 - n * 40) / 2;
+		if (!rect_and(84, top, 556, top + n * 40, &x1, &y1, &x2, &y2))
+			return;
+		overlay_blend(ov, 3, x1, y1, x2 - x1, y2 - y1, x1, y1);
+		break;
+	}
+	case 7: // title menu (Util 10)
+		overlay_blend(ov, TITLE_SURFACE, x1, y1, x2 - x1, y2 - y1, x1, y1);
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Message window frame in surface 7 rows 0..87 (AI5WIN.exe 0x4175e0 /
+ * 0x4176b0): mwaku.gcc, with its pure red pixels replaced by AI5WIN.INI
+ * [Msg] Red/Green/Blue at alpha [Msg] Alpha.
+ */
+static bool frame_ready = false;
+
+static int ini_int(const char *section, const char *key, int def)
+{
+	const char *v = config_ini_get(section, key);
+	return v ? atoi(v) : def;
+}
+
+static void msgwin_frame_init(void)
+{
+	frame_ready = true;
+	struct cg *cg = cg_copy_direct("mwaku.gcc");
+	if (!cg) {
+		WARNING("nonomura: mwaku.gcc not found");
+		return;
+	}
+	unsigned cr = ini_int("Msg", "Red", 0), cgr = ini_int("Msg", "Green", 0);
+	unsigned cb = ini_int("Msg", "Blue", 0), ca = ini_int("Msg", "Alpha", 128);
+	uint8_t *a = alpha_get(7);
+	memset(a, 0, SCREEN_W * 88);
+	if (!cg->palette) {
+		uint8_t *p = cg->pixels;
+		for (unsigned y = 0; y < cg->metrics.h; y++) {
+			for (unsigned x = 0; x < cg->metrics.w; x++, p += 4) {
+				int px = cg->metrics.x + x, py = cg->metrics.y + y;
+				uint8_t al = cg->metrics.bpp == 32 ? p[3] : 255;
+				if (p[0] == 255 && p[1] == 0 && p[2] == 0) {
+					p[0] = cr; p[1] = cgr; p[2] = cb;
+					al = ca;
+				}
+				p[3] = 255;
+				if (px >= 0 && px < SCREEN_W && py >= 0 && py < SCREEN_H)
+					a[py * SCREEN_W + px] = al;
+			}
+		}
+	}
+	gfx_draw_cg(7, cg);
+	cg_free(cg);
+}
+
+static void regions_compose(void)
+{
+	regions_dirty = false;
+	if (!frame_ready)
+		msgwin_frame_init();
+	SDL_Surface *ov = gfx_get_overlay(0);
+	SDL_CALL(SDL_FillRect, ov, NULL, SDL_MapRGBA(ov->format, 0, 0, 0, 0));
+	if (debug_on("NN_DEBUG_ALPHA"))
+		NOTICE("alpha s6(300,132)=%u s6(300,40)=%u s7(300,44)=%u", alpha_get(6)[132*640+300],
+				alpha_get(6)[40*640+300], alpha_get(7)[44*640+300]);
+	bool any = false;
+	for (unsigned i = 0; i < NR_REGIONS; i++) {
+		if (regions[i].used && regions[i].visible) {
+			region_draw(ov, i);
+			any = true;
+		}
+	}
+	if (debug_on("NN_DEBUG_ALPHA")) {
+		uint8_t r, g, b, a;
+		SDL_GetRGBA(((uint32_t*)((uint8_t*)ov->pixels + 420 * ov->pitch))[300], ov->format,
+				&r, &g, &b, &a);
+		NOTICE("overlay(300,420) = %u,%u,%u,%u", r, g, b, a);
+	}
+	if (any)
+		gfx_overlay_enable(0);
+	else
+		gfx_overlay_disable(0);
+	gfx_screen_dirty();
+}
+
+// band 0 -> band 88 of the message window text (0x415ac0, var4[4001] == 1)
+static void msgwin_copy_band(void)
+{
+	gfx_copy(0, 0, 640, 88, 6, 0, 88, 6);
+	alpha_copy(0, 0, 640, 88, 6, 0, 88, 6, false);
+	if (mem_get_var4(4006) == 1) {
+		static bool warned = false;
+		if (!warned)
+			WARNING("nonomura: message window dimming (var4[4006]) not implemented");
+		warned = true;
+	}
+}
+
+static void nonomura_regions(struct param_list *params)
+{
+	unsigned op = param_or(params, 0, 0);
+	unsigned id = param_or(params, 1, 0);
+	if (id >= NR_REGIONS) {
+		log_unimplemented("System.function", 21, params);
+		return;
+	}
+	switch (op) {
+	case 0: // (0, id, x1, y1, x2, y2): create (hidden)
+		regions[id].used = true;
+		regions[id].visible = false;
+		regions[id].x1 = (int16_t)param_or(params, 2, 0);
+		regions[id].y1 = (int16_t)param_or(params, 3, 0);
+		regions[id].x2 = (int16_t)param_or(params, 4, 0);
+		regions[id].y2 = (int16_t)param_or(params, 5, 0);
+		break;
+	case 1:
+		regions[id].visible = true;
+		break;
+	case 2:
+		regions[id].visible = false;
+		break;
+	case 3: // (3, id, x1, y1, x2, y2): redraw a rectangle of it
+		if (id == 0 && mem_get_var4(4001) == 1)
+			msgwin_copy_band();
+		break;
+	case 4: // (4, id, x, y, w, h): move/resize
+	case 5:
+		break;
+	default:
+		log_unimplemented("System.function", 21, params);
+		return;
+	}
+	if (op == 3 && id == 1) {
+		// (3, 1, x, y, w, h) in LIBLARY sub 5 moves the highlight line
+		regions[1].x1 = (int16_t)param_or(params, 2, 0);
+		regions[1].y1 = (int16_t)param_or(params, 3, 0);
+		regions[1].x2 = regions[1].x1 + (int16_t)param_or(params, 4, 0);
+		regions[1].y2 = regions[1].y1 + (int16_t)param_or(params, 5, 0);
+	} else if (op == 4) {
+		regions[id].x1 = (int16_t)param_or(params, 2, 0);
+		regions[id].y1 = (int16_t)param_or(params, 3, 0);
+		regions[id].x2 = (int16_t)param_or(params, 4, 0);
+		regions[id].y2 = (int16_t)param_or(params, 5, 0);
+	} else if (op == 5) {
+		mem_set_var16(18, regions[id].used && regions[id].visible);
+		return;
+	}
+	if (debug_on("NN_DEBUG_REGIONS"))
+		NOTICE("region %u op %u: %s (%d,%d)-(%d,%d)", id, op,
+				regions[id].visible ? "visible" : "hidden",
+				regions[id].x1, regions[id].y1, regions[id].x2, regions[id].y2);
+	regions_compose();
+}
+
+// redraw the overlay if a surface it shows was changed
+static void surface_changed(unsigned i)
+{
+	if (i == 3 || i == 6 || i == 7)
+		regions_dirty = true;
+}
+
+static void nonomura_update(void)
+{
+	if (regions_dirty)
+		regions_compose();
+}
+
+/*
+ * .ax animations (System.function[3]), same format as Hana to Hebi:
+ *   u32 offsets[10*32] then draw entries {type, sx, sy, w, h, dx, dy} at 0x500.
+ *   (0, g, s, off, _) load, (1, g, s) start (runs in the background),
+ *   (4/5, g, s) run until done, (2/3) stop, (7/8) stop all, (9) -
+ * Draw types: 0 copy from surface 7, 1 masked (0x00ff00) from surface 1,
+ *   2 nothing, 3 copy from surface 1; onto surface 0.
+ */
+/*
+ * Pictures taller or wider than the screen (oplan.gcc / opan.gcc are
+ * 640x1840 strips for the .ax animations) are kept whole here, per surface.
+ */
+static SDL_Surface *big_pic[GFX_NR_SURFACES];
+
+static void big_pic_set(unsigned dst, struct cg *cg)
+{
+	if (dst >= GFX_NR_SURFACES)
+		return;
+	if (big_pic[dst]) {
+		SDL_FreeSurface(big_pic[dst]);
+		big_pic[dst] = NULL;
+	}
+	if (!cg || cg->palette || (cg->metrics.w <= SCREEN_W && cg->metrics.h <= SCREEN_H))
+		return;
+	SDL_Surface *tmp = SDL_CreateRGBSurfaceWithFormatFrom(cg->pixels, cg->metrics.w,
+			cg->metrics.h, 32, cg->metrics.w * 4, SDL_PIXELFORMAT_RGBA32);
+	big_pic[dst] = SDL_ConvertSurface(tmp, gfx_get_surface(0)->format, 0);
+	SDL_FreeSurface(tmp);
+}
+
+// copy from a surface, or from its whole picture if it has a big one
+static void copy_from(unsigned src, int sx, int sy, int w, int h, int dx, int dy,
+		bool masked, uint32_t mask)
+{
+	SDL_Surface *b = src < GFX_NR_SURFACES ? big_pic[src] : NULL;
+	if (!b) {
+		if (masked)
+			gfx_copy_masked(sx, sy, w, h, src, dx, dy, 0, mask);
+		else
+			gfx_copy(sx, sy, w, h, src, dx, dy, 0);
+		return;
+	}
+	SDL_Rect sr = { sx, sy, w, h }, dr = { dx, dy, w, h };
+	if (masked) {
+		SDL_SetColorKey(b, SDL_TRUE, SDL_MapRGB(b->format, (mask >> 16) & 0xff,
+				(mask >> 8) & 0xff, mask & 0xff));
+	}
+	SDL_BlitSurface(b, &sr, gfx_get_surface(0), &dr);
+	if (masked)
+		SDL_SetColorKey(b, SDL_FALSE, 0);
+	gfx_dirty(0, dx, dy, w, h);
+}
+
+#define AX_STREAMS (10 * 32)
+static struct {
+	uint32_t file, code;
+	unsigned state, ip, wait, stall;
+	unsigned loop_ip, loop_n, loop_n0, loop2_ip, loop2_n, loop2_n0;
+	bool running;
+} ax[AX_STREAMS];
+
+static uint32_t ax_u32(uint32_t off)
+{
+	return off + 4 <= MEMORY_FILE_DATA_SIZE ? le_get32(memory.file_data, off) : 0xffffffff;
+}
+
+static void ax_draw(unsigned i, uint32_t idx)
+{
+	uint32_t e = ax[i].file + 0x500 + idx * 0x1c;
+	if (e + 0x1c > MEMORY_FILE_DATA_SIZE)
+		return;
+	uint32_t type = ax_u32(e), sx = ax_u32(e + 4), sy = ax_u32(e + 8), w = ax_u32(e + 12),
+		 h = ax_u32(e + 16), dx = ax_u32(e + 20), dy = ax_u32(e + 24);
+	if (debug_on("NN_DEBUG_AX")) {
+		static uint32_t last[AX_STREAMS];
+		if (last[i] != idx + 1)
+			NOTICE("ax %u draw %u: type %u (%u,%u %ux%u) -> (%u,%u)", i, idx, type, sx, sy, w, h, dx, dy);
+		last[i] = idx + 1;
+	}
+	// Nonomura: the pictures come from surface 1 (seen: type 0 from a
+	// 640x1840 strip, type 1 masked sprites, types 3/4 8x8 markers)
+	switch (type) {
+	case 0: copy_from(1, sx, sy, w, h, dx, dy, false, 0); break;
+	case 1: copy_from(1, sx, sy, w, h, dx, dy, true, 0x00ff00); break;
+	default: return;
+	}
+	gfx_dirty(0, dx, dy, w, h);
+}
+
+static void ax_step(unsigned i)
+{
+	if (ax[i].stall) {
+		ax[i].stall--;
+		return;
+	}
+	if (ax[i].wait) {
+		if (ax[i].state == 1)
+			ax[i].state = 0xff;
+		else if (ax[i].state == 3)
+			ax[i].state = 4;
+		ax[i].wait--;
+		return;
+	}
+	uint32_t at = ax[i].code + ax[i].ip;
+	if (at >= MEMORY_FILE_DATA_SIZE) {
+		ax[i].state = 0xff;
+		return;
+	}
+	uint8_t op = memory.file_data[at];
+	ax[i].ip++;
+	switch (op) {
+	case 0: break;
+	case 1:
+		if (ax[i].state == 1)
+			ax[i].state = 0xff;
+		else if (ax[i].state == 3)
+			ax[i].state = 4;
+		ax[i].wait = ax_u32(at + 1);
+		ax[i].ip += 4;
+		break;
+	case 2: ax[i].stall = ax_u32(at + 1); ax[i].ip += 4; break;
+	case 3: ax[i].ip = 0; break;
+	case 4: case 0xff: ax[i].state = 0xff; break;
+	case 5:
+		ax[i].loop_n = ax[i].loop_n0 = ax_u32(at + 1);
+		ax[i].ip += 4;
+		ax[i].loop_ip = ax[i].ip;
+		break;
+	case 6:
+		if (ax[i].loop_n0 == 0 || --ax[i].loop_n != 0)
+			ax[i].ip = ax[i].loop_ip;
+		break;
+	case 7:
+		ax[i].loop2_n = ax[i].loop2_n0 = ax_u32(at + 1);
+		ax[i].ip += 4;
+		ax[i].loop2_ip = ax[i].ip;
+		break;
+	case 8:
+		if (ax[i].loop2_n0 == 0 || --ax[i].loop2_n != 0)
+			ax[i].ip = ax[i].loop2_ip;
+		break;
+	default:
+		ax[i].ip += 4;
+		ax_draw(i, ax_u32(at + 1));
+		break;
+	}
+}
+
+static uint32_t ax_last_tick;
+
+// background streams: one tick per 16ms
+static void ax_update(void)
+{
+	uint32_t now = vm_get_ticks();
+	unsigned n = (now - ax_last_tick) / 16;
+	if (!n)
+		return;
+	ax_last_tick += n * 16;
+	if (n > 8)
+		n = 8;
+	for (unsigned i = 0; i < AX_STREAMS; i++) {
+		if (!ax[i].running)
+			continue;
+		for (unsigned k = 0; k < n && ax[i].state != 0xff && ax[i].state != 4; k++)
+			ax_step(i);
+		if (ax[i].state == 0xff || ax[i].state == 4)
+			ax[i].running = false;
+	}
+}
+
+static void ax_run_wait(unsigned i)
+{
+	ax[i].state = 0;
+	ax[i].running = false;
+	uint32_t last = vm_get_ticks();
+	unsigned guard = 0;
+	while (ax[i].state != 0xff && ax[i].state != 4 && guard++ < 100000) {
+		bool fast = input_down(INPUT_CTRL);
+		uint32_t now = vm_get_ticks();
+		unsigned n = fast ? 1000 : (now - last) / 16;
+		if (n) {
+			last = now;
+			while (n-- && ax[i].state != 0xff && ax[i].state != 4)
+				ax_step(i);
+		}
+		vm_peek();
+		vm_delay(4);
+	}
+	ax[i].state = 0xff;
+}
+
+static void nonomura_ax(struct param_list *params)
+{
+	unsigned g = param_or(params, 1, 0), s = param_or(params, 2, 0);
+	unsigned i = (g * 32 + s) % AX_STREAMS;
+	switch (vm_expr_param(params, 0)) {
+	case 0: {
+		uint32_t off = param_or(params, 3, 0);
+		memset(&ax[i], 0, sizeof(ax[i]));
+		ax[i].file = off;
+		ax[i].code = off + ax_u32(off + i * 4);
+		ax[i].state = 0xff;
+		break;
+	}
+	case 1:
+		if (ax[i].code) {
+			ax[i].state = 0;
+			ax[i].running = true;
+			ax_last_tick = vm_get_ticks();
+		}
+		break;
+	case 4: case 5:
+		if (ax[i].code)
+			ax_run_wait(i);
+		break;
+	case 2: case 3:
+		ax[i].state = 0xff;
+		ax[i].running = false;
+		break;
+	case 6: case 9: case 10:
+		break;
+	case 7: case 8:
+		for (unsigned k = 0; k < AX_STREAMS; k++) {
+			ax[k].state = 0xff;
+			ax[k].running = false;
+		}
+		break;
+	default:
+		log_unimplemented("System.function", 3, params);
+	}
+}
+
+/*
+ * Pictures. System.function[9](name[, x, y]) loads into dst_surface;
+ * [25] does the same but remembers the picture of each surface:
+ *   (0, name) load unless that picture is already there (sysvar16[17-20]
+ *   are filled either way), (1) forget, (2, name, x, y, w, h) remember only.
+ */
+#define NR_CACHE 12
+static struct { char name[32]; int x, y, w, h; } pic_cache[NR_CACHE];
+
+static void load_picture(const char *name, unsigned dst, bool pos, int x, int y)
+{
+	struct cg *cg = cg_copy_direct(name);
+	if (!cg) {
+		WARNING("Failed to load CG \"%s\"", name);
+		return;
+	}
+	if (pos) {
+		cg->metrics.x = x;
+		cg->metrics.y = y;
+	}
+	if (cg->metrics.bpp == 32 && !cg->palette) {
+		uint8_t *a = alpha_get(dst);
+		uint8_t *p = cg->pixels;
+		for (unsigned yy = 0; yy < cg->metrics.h; yy++) {
+			for (unsigned xx = 0; xx < cg->metrics.w; xx++, p += 4) {
+				int ax_ = cg->metrics.x + xx, ay = cg->metrics.y + yy;
+				if (a && ax_ >= 0 && ax_ < SCREEN_W && ay >= 0 && ay < SCREEN_H)
+					a[ay * SCREEN_W + ax_] = p[3];
+				p[3] = 255;
+			}
+		}
+	} else {
+		alpha_fill(cg->metrics.x, cg->metrics.y, cg->metrics.w, cg->metrics.h, dst, 255);
+	}
+	mem_set_sysvar16(mes_sysvar16_cg_x, cg->metrics.x);
+	mem_set_sysvar16(mes_sysvar16_cg_y, cg->metrics.y);
+	mem_set_sysvar16(mes_sysvar16_cg_w, cg->metrics.w);
+	mem_set_sysvar16(mes_sysvar16_cg_h, cg->metrics.h);
+	big_pic_set(dst, cg);
+	gfx_draw_cg(dst, cg);
+	cg_free(cg);
+	surface_changed(dst);
+	if (debug_on("NN_DEBUG_CG"))
+		NOTICE("cg \"%s\" -> %u (%d,%d %dx%d)", name, dst, mem_get_sysvar16(mes_sysvar16_cg_x),
+				mem_get_sysvar16(mes_sysvar16_cg_y), mem_get_sysvar16(mes_sysvar16_cg_w),
+				mem_get_sysvar16(mes_sysvar16_cg_h));
+}
+
+static void nonomura_load_image(struct param_list *params)
+{
+	const char *name = name_param(params, 0, 3);
+	unsigned dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	if (params->nr_params == 3)
+		load_picture(name, dst, true, (int16_t)param_or(params, 1, 0),
+				(int16_t)param_or(params, 2, 0));
+	else
+		load_picture(name, dst, false, 0, 0);
+}
+
+static void nonomura_pic_cache(struct param_list *params)
+{
+	unsigned dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	if (dst >= NR_CACHE) {
+		log_unimplemented("System.function", 25, params);
+		return;
+	}
+	switch (param_or(params, 0, 0)) {
+	case 0: {
+		const char *name = name_param(params, 1, 2);
+		if (pic_cache[dst].name[0] && !strcasecmp(pic_cache[dst].name, name)) {
+			mem_set_sysvar16(mes_sysvar16_cg_x, pic_cache[dst].x);
+			mem_set_sysvar16(mes_sysvar16_cg_y, pic_cache[dst].y);
+			mem_set_sysvar16(mes_sysvar16_cg_w, pic_cache[dst].w);
+			mem_set_sysvar16(mes_sysvar16_cg_h, pic_cache[dst].h);
+			break;
+		}
+		load_picture(name, dst, false, 0, 0);
+		snprintf(pic_cache[dst].name, sizeof(pic_cache[dst].name), "%s", name);
+		pic_cache[dst].x = mem_get_sysvar16(mes_sysvar16_cg_x);
+		pic_cache[dst].y = mem_get_sysvar16(mes_sysvar16_cg_y);
+		pic_cache[dst].w = mem_get_sysvar16(mes_sysvar16_cg_w);
+		pic_cache[dst].h = mem_get_sysvar16(mes_sysvar16_cg_h);
+		break;
+	}
+	case 1:
+		pic_cache[dst].name[0] = '\0';
+		break;
+	case 2:
+		snprintf(pic_cache[dst].name, sizeof(pic_cache[dst].name), "%s", str_param(params, 1));
+		pic_cache[dst].x = (int16_t)param_or(params, 2, 0);
+		pic_cache[dst].y = (int16_t)param_or(params, 3, 0);
+		pic_cache[dst].w = (int16_t)param_or(params, 4, 0);
+		pic_cache[dst].h = (int16_t)param_or(params, 5, 0);
+		break;
+	default:
+		log_unimplemented("System.function", 25, params);
+	}
+}
+
+/*
+ * System.function[11]: graphics (AI5WIN.exe 0x420a70, ops 8-13 0x42b920)
+ *   (op, sx, sy, sx2, sy2, src, dx, dy, dst, ...)
+ *   0 copy, 1 masked copy, 2 fill dst_surface, 3/4/5 (unused), 6 blend,
+ *   7 alpha blend src over dst, 8 copy with alpha, 9 masked with alpha,
+ *   10 fill dst_surface with the fill color and alpha 0, 11 alpha only,
+ *   12 masked alpha only, 13 alpha 0.
+ */
+static uint32_t fill_color = 0;
+
+static void blend_alpha_over(int sx, int sy, int w, int h, unsigned src, int dx, int dy,
+		unsigned dst)
+{
+	SDL_Surface *s = gfx_get_surface(src), *d = gfx_get_surface(dst);
+	uint8_t *a = alpha_get(src);
+	if (sx < 0) { w += sx; dx -= sx; sx = 0; }
+	if (sy < 0) { h += sy; dy -= sy; sy = 0; }
+	if (dx < 0) { w += dx; sx -= dx; dx = 0; }
+	if (dy < 0) { h += dy; sy -= dy; dy = 0; }
+	w = min(w, min(SCREEN_W - sx, SCREEN_W - dx));
+	h = min(h, min(SCREEN_H - sy, SCREEN_H - dy));
+	if (w <= 0 || h <= 0)
+		return;
+	unsigned bpp = s->format->BytesPerPixel;
+	SDL_LockSurface(s);
+	if (d != s)
+		SDL_LockSurface(d);
+	for (int row = 0; row < h; row++) {
+		uint8_t *sp = (uint8_t*)s->pixels + (sy + row) * s->pitch + sx * bpp;
+		uint8_t *dp = (uint8_t*)d->pixels + (dy + row) * d->pitch + dx * bpp;
+		const uint8_t *ap = a + (sy + row) * SCREEN_W + sx;
+		for (int col = 0; col < w; col++) {
+			unsigned al = ap[col];
+			for (unsigned k = 0; k < bpp && k < 3; k++)
+				dp[col * bpp + k] = (sp[col * bpp + k] * al
+						+ dp[col * bpp + k] * (255 - al)) / 255;
+		}
+	}
+	if (d != s)
+		SDL_UnlockSurface(d);
+	SDL_UnlockSurface(s);
+	gfx_dirty(dst, dx, dy, w, h);
+}
+
+static void nonomura_graphics(struct param_list *params)
+{
+	unsigned op = vm_expr_param(params, 0);
+	int sx = (int16_t)param_or(params, 1, 0);
+	int sy = (int16_t)param_or(params, 2, 0);
+	int w = ((int16_t)param_or(params, 3, 0) - sx) + 1;
+	int h = ((int16_t)param_or(params, 4, 0) - sy) + 1;
+	unsigned src = param_or(params, 5, 0);
+	int dx = (int16_t)param_or(params, 6, 0);
+	int dy = (int16_t)param_or(params, 7, 0);
+	unsigned dst = param_or(params, 8, 0);
+	unsigned dsurf = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	uint32_t mask = mem_get_sysvar32(mes_sysvar32_mask_color);
+	switch (op) {
+	case 0:
+		gfx_copy(sx, sy, w, h, src, dx, dy, dst);
+		break;
+	case 1:
+		gfx_copy_masked(sx, sy, w, h, src, dx, dy, dst, mask);
+		break;
+	case 2:
+		gfx_fill(sx, sy, w, h, dsurf, fill_color);
+		dst = dsurf;
+		break;
+	case 6: { // (6, ax, ay, abr_x, abr_y, a, bx, by, b, out_x, out_y, _, alpha)
+		int out_x = (int16_t)param_or(params, 9, 0);
+		int out_y = (int16_t)param_or(params, 10, 0);
+		unsigned alpha = param_or(params, 12, 255);
+		gfx_copy(dx, dy, w, h, dst, out_x, out_y, 0);
+		gfx_blend(sx, sy, w, h, src, out_x, out_y, 0, min(alpha, 255));
+		dst = 0;
+		break;
+	}
+	case 7:
+		blend_alpha_over(sx, sy, w, h, src, dx, dy, dst);
+		break;
+	case 8:
+		gfx_copy(sx, sy, w, h, src, dx, dy, dst);
+		alpha_copy(sx, sy, w, h, src, dx, dy, dst, false);
+		break;
+	case 9:
+		gfx_copy_masked(sx, sy, w, h, src, dx, dy, dst, mask);
+		alpha_copy(sx, sy, w, h, src, dx, dy, dst, true);
+		break;
+	case 10:
+		gfx_fill(sx, sy, w, h, dsurf, fill_color);
+		alpha_fill(sx, sy, w, h, dsurf, 0);
+		dst = dsurf;
+		break;
+	case 11:
+		alpha_copy(sx, sy, w, h, src, dx, dy, dst, false);
+		break;
+	case 12:
+		alpha_copy(sx, sy, w, h, src, dx, dy, dst, true);
+		break;
+	case 13:
+		alpha_fill(sx, sy, w, h, dsurf, 0);
+		dst = dsurf;
+		break;
+	default:
+		log_unimplemented("System.function", 11, params);
+		return;
+	}
+	surface_changed(dst);
+}
+
+// System.function[13](fill, text): colors
+static void nonomura_set_colors(struct param_list *params)
+{
+	fill_color = param_or(params, 0, 0);
+	gfx_text_set_colors(fill_color, param_or(params, 1, 0));
+}
+
+static void nonomura_set_font_size(struct param_list *params)
+{
+	gfx_text_set_size(mem_get_sysvar16(mes_sysvar16_font_height), 0);
+}
+
+/*
+ * Text. Glyphs also set the alpha of their pixels (the window background is
+ * transparent), so text is drawn on a scratch surface first.
+ */
+#define TEXT_KEY 0x010203
+
+static void draw_text_alpha(const char *text)
+{
+	unsigned dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	if (dst == 0 || dst >= TEXT_SURFACE) {
+		vm_draw_text(text, 1);
+		surface_changed(dst);
+		return;
+	}
+	int x0 = mem_get_sysvar16(mes_sysvar16_text_start_x);
+	int x1 = mem_get_sysvar16(mes_sysvar16_text_end_x);
+	int cy0 = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
+	int fh = mem_get_sysvar16(mes_sysvar16_font_height) + 4;
+	// line wrapping can move the cursor down: cover the rest of the area
+	int y1 = max(mem_get_sysvar16(mes_sysvar16_text_end_y) + fh, cy0 + fh);
+	int rx = 0, ry = cy0, rw = SCREEN_W, rh = y1 - cy0;
+	(void)x0; (void)x1;
+	if (!clip(&rx, &ry, &rw, &rh)) {
+		vm_draw_text(text, 1);
+		return;
+	}
+	gfx_copy(rx, ry, rw, rh, dst, rx, ry, TEXT_SURFACE);
+	gfx_fill(rx, ry, rw, rh, TEXT_SURFACE, TEXT_KEY);
+	mem_set_sysvar16(mes_sysvar16_dst_surface, TEXT_SURFACE);
+	vm_draw_text(text, 1);
+	mem_set_sysvar16(mes_sysvar16_dst_surface, dst);
+	// copy the glyph pixels and make them opaque
+	SDL_Surface *s = gfx_get_surface(TEXT_SURFACE), *d = gfx_get_surface(dst);
+	uint8_t *a = alpha_get(dst);
+	unsigned bpp0 = s->format->BytesPerPixel;
+	// read the key and the background back in the surface's own byte order
+	uint32_t key = 0, bg = 0;
+	SDL_LockSurface(s);
+	memcpy(&key, (uint8_t*)s->pixels + ry * s->pitch + rx * bpp0, bpp0);
+	SDL_UnlockSurface(s);
+	gfx_fill(0, 0, 1, 1, FADE_SURFACE, fill_color);
+	SDL_Surface *fs = gfx_get_surface(FADE_SURFACE);
+	SDL_LockSurface(fs);
+	memcpy(&bg, fs->pixels, bpp0);
+	SDL_UnlockSurface(fs);
+	unsigned bpp = s->format->BytesPerPixel;
+	SDL_LockSurface(s);
+	SDL_LockSurface(d);
+	for (int y = ry; y < ry + rh; y++) {
+		uint8_t *sp = (uint8_t*)s->pixels + y * s->pitch;
+		uint8_t *dp = (uint8_t*)d->pixels + y * d->pitch;
+		for (int x = rx; x < rx + rw; x++) {
+			uint32_t px = 0;
+			memcpy(&px, sp + x * bpp, bpp);
+			if ((px & 0xffffff) == (key & 0xffffff) || (px & 0xffffff) == (bg & 0xffffff))
+				continue;
+			memcpy(dp + x * bpp, sp + x * bpp, bpp);
+			a[y * SCREEN_W + x] = 255;
+		}
+	}
+	SDL_UnlockSurface(d);
+	SDL_UnlockSurface(s);
+	gfx_dirty(dst, rx, ry, rw, rh);
+	surface_changed(dst);
+}
+
+static void nonomura_draw_text(const char *text)
+{
+	if (debug_on("NN_DEBUG_TEXT")) {
+		string utf8 = ai5_cstring_to_utf8(text, 0);
+		NOTICE("text dst=%u cur=%u,%u \"%s\"", mem_get_sysvar16(mes_sysvar16_dst_surface),
+			mem_get_sysvar16(mes_sysvar16_text_cursor_x),
+			mem_get_sysvar16(mes_sysvar16_text_cursor_y), utf8);
+		string_free(utf8);
+	}
+	draw_text_alpha(text);
+}
+
+// System.function[1](n): print a number at the text cursor
+static void nonomura_print_number(struct param_list *params)
+{
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%u", (unsigned)param_or(params, 0, 0));
+	draw_text_alpha(buf);
+}
+
+/*
+ * System.function[10](mode[, color, fill]): show the back buffer (10) on the
+ * screen; the previous screen is kept in 11. Modes 0 and 1 copy it back into
+ * the back buffer afterwards (same code as Hana to Hebi).
+ */
+static void crossfade_to(unsigned src)
+{
+	unsigned step = mem_get_var16(5);
+	if (!step || step >= 64)
+		step = 16;
+	gfx_copy(0, 0, 640, 480, 0, 0, 0, FADE_SURFACE);
+	vm_timer_t timer = vm_timer_create();
+	for (unsigned a = step; a < 256; a += step) {
+		if (input_down(INPUT_CTRL))
+			break;
+		gfx_copy(0, 0, 640, 480, FADE_SURFACE, 0, 0, 0);
+		gfx_blend(0, 0, 640, 480, src, 0, 0, 0, a);
+		vm_peek();
+		vm_timer_tick(&timer, 16);
+	}
+	gfx_copy(0, 0, 640, 480, src, 0, 0, 0);
+}
+
+static void nonomura_present(struct param_list *params)
+{
+	unsigned mode = param_or(params, 0, 0);
+	bool fill = param_or(params, 2, 0) || (mode == 0 && params->nr_params == 2);
+	gfx_copy(0, 0, 640, 480, 0, 0, 0, PREV_SURFACE);
+	if (fill)
+		gfx_fill(0, 0, 640, 480, BACK_SURFACE, param_or(params, 1, 0));
+	if (mode == 0)
+		gfx_copy(0, 0, 640, 480, BACK_SURFACE, 0, 0, 0);
+	else
+		crossfade_to(BACK_SURFACE);
+	if (mode <= 1)
+		gfx_copy(0, 0, 640, 480, PREV_SURFACE, 0, 0, BACK_SURFACE);
+}
+
+static void nonomura_wait(struct param_list *params)
+{
+	if (params->nr_params == 0) {
+		sys_wait(params);
+		return;
+	}
+	vm_timer_t timer = vm_timer_create();
+	vm_timer_t target = timer + vm_expr_param(params, 0);
+	while (timer < target && !input_down(INPUT_CTRL)) {
+		vm_peek();
+		vm_timer_tick(&timer, min(target - timer, 8));
+	}
+}
+
+// System.function[8]: (0, name, off) load a file, (2/3, name) run a library
+static void nonomura_load(struct param_list *params)
+{
+	switch (vm_expr_param(params, 0)) {
+	case 0:
+	case 1:
+		vm_load_data_file(vm_string_param(params, 1), param_or(params, 2, 0));
+		break;
+	case 2:
+	case 3: {
+		const char *name = vm_string_param(params, 1);
+		struct archive_data *file = asset_mes_load(name);
+		if (!file)
+			VM_ERROR("Failed to load library \"%s\"", name);
+		uint32_t table_size = file->size >= 4 ? 4 + le_get32(file->data, 0) * 4 : 0;
+		if (table_size > file->size)
+			VM_ERROR("Invalid library \"%s\"", name);
+		size_t code_size = file->size - table_size;
+		uint8_t *code = xmalloc(code_size + 1); // never freed (subroutines)
+		memcpy(code, file->data + table_size, code_size);
+		code[code_size] = 0;
+		archive_data_release(file);
+		struct vm_pointer saved_ip = vm.ip;
+		vm.ip.code = code;
+		vm.ip.ptr = 0;
+		game->vm.exec();
+		vm.ip = saved_ip;
+		break;
+	}
+	default:
+		log_unimplemented("System.function", 8, params);
+	}
+}
+
+// System.function[2]: mouse cursor
+static void nonomura_cursor(struct param_list *params)
+{
+	switch (vm_expr_param(params, 0)) {
+	case 0: cursor_show(); break;
+	case 1: cursor_hide(); break;
+	case 2: {
+		unsigned x, y;
+		cursor_get_pos(&x, &y);
+		mem_set_sysvar16(mes_sysvar16_cursor_x, x);
+		mem_set_sysvar16(mes_sysvar16_cursor_y, y);
+		break;
+	}
+	case 3: cursor_set_pos(param_or(params, 1, 0), param_or(params, 2, 0)); break;
+	case 5: {
+		enum cursor_direction dir = cursor_get_direction();
+		cursor_set_direction(CURSOR_DIR_NONE);
+		mem_set_var16(18, dir == CURSOR_DIR_DOWN);
+		mem_set_var16(25, dir == CURSOR_DIR_UP || dir == CURSOR_DIR_DOWN);
+		break;
+	}
+	case 6:
+		break;
+	default:
+		log_unimplemented("System.function", 2, params);
+	}
+}
+
+static bool key_down(unsigned key)
+{
+	switch (key) {
+	case 0:  return input_down(INPUT_ACTIVATE);
+	case 1:  return input_down(INPUT_CANCEL);
+	case 2:  return input_down(INPUT_UP);
+	case 3:  return input_down(INPUT_DOWN);
+	case 4:  return input_down(INPUT_LEFT);
+	case 5:  return input_down(INPUT_RIGHT);
+	case 6:  return input_down(INPUT_SHIFT);
+	case 7:  return input_down(INPUT_CTRL);
+	case 8:  return input_down(INPUT_SPACE);
+	case 9:  return input_down(INPUT_BACKSPACE);
+	case 10: return input_down(INPUT_PAGE_UP);
+	case 11: return input_down(INPUT_PAGE_DOWN);
+	}
+	return false;
+}
+
+static void nonomura_check_input(struct param_list *params)
+{
+	handle_events();
+	set_result(key_down(vm_expr_param(params, 0)) == !!param_or(params, 1, 1));
+}
+
+/*
+ * Sound. AI5WIN.INI [Music]/[Effect]/[Voice] Volume is 0..255 in this game.
+ * Voice (AI5WIN.exe 0x42bce0): ignored while System.flags & 0x100 is off.
+ */
+static char bgm_queued[STRING_PARAM_SIZE];
+static char voice_queued[STRING_PARAM_SIZE];
+static bool voice_pending = false;
+
+static bool setting_enabled(const char *section, const char *key)
+{
+	const char *v = config_ini_get(section, key);
+	return !v || atoi(v) != 0;
+}
+
+static void apply_volume(enum audio_channel ch, const char *section)
+{
+	const char *v = config_ini_get(section, "Volume");
+	int n = v ? atoi(v) : 255;
+	if (n >= 255)
+		audio_set_volume(ch, AUDIO_VOLUME_MAX);
+	else if (n <= 0)
+		audio_set_volume(ch, AUDIO_VOLUME_MIN);
+	else
+		audio_set_volume(ch, (int)(2000.f * log10f(n / 255.f)));
+}
+
+static void nonomura_bgm(struct param_list *params)
+{
+	switch (vm_expr_param(params, 0)) {
+	case 0:
+		if (setting_enabled("Music", "IsMusic")) {
+			audio_bgm_play(vm_string_param(params, 1), false);
+			apply_volume(AUDIO_CH_BGM, "Music");
+		}
+		break;
+	case 1:
+		audio_stop(AUDIO_CH_BGM);
+		break;
+	case 2:
+		audio_fade(AUDIO_CH_BGM, AUDIO_VOLUME_MIN, 1000, true, false);
+		break;
+	case 3:
+		snprintf(bgm_queued, sizeof(bgm_queued), "%s", vm_string_param(params, 1));
+		break;
+	case 4:
+		if (bgm_queued[0] && setting_enabled("Music", "IsMusic")) {
+			audio_bgm_play(bgm_queued, false);
+			apply_volume(AUDIO_CH_BGM, "Music");
+		}
+		break;
+	default:
+		log_unimplemented("System.function", 5, params);
+	}
+}
+
+static unsigned se_channel(struct param_list *params, unsigned i)
+{
+	unsigned ch = param_or(params, i, 0);
+	return audio_se_channel_valid(ch) ? ch : 0;
+}
+
+static void nonomura_se(struct param_list *params)
+{
+	switch (vm_expr_param(params, 0)) {
+	case 0:
+		if (setting_enabled("Effect", "IsEffect") && *vm_string_param(params, 1)) {
+			audio_se_play(vm_string_param(params, 1), se_channel(params, 2));
+			apply_volume(AUDIO_CH_SE(se_channel(params, 2)), "Effect");
+		}
+		break;
+	case 1:
+		audio_se_stop(se_channel(params, 1));
+		break;
+	case 2:
+		audio_se_fade(AUDIO_VOLUME_MIN, 1000, true, false, se_channel(params, 1));
+		break;
+	case 3:
+		set_result(audio_is_playing(AUDIO_CH_SE(se_channel(params, 1))));
+		break;
+	default:
+		log_unimplemented("System.function", 6, params);
+	}
+}
+
+static void voice_play(const char *name)
+{
+	if (setting_enabled("Voice", "IsVoice")) {
+		audio_voice_play(name, 0);
+		apply_volume(AUDIO_CH_VOICE0, "Voice");
+	}
+}
+
+static void nonomura_voice(struct param_list *params)
+{
+	if (!(mem_get_sysvar16(mes_sysvar16_flags) & 0x100))
+		return;
+	switch (vm_expr_param(params, 0)) {
+	case 0:
+		voice_play(vm_string_param(params, 1));
+		break;
+	case 1:
+		audio_voice_stop(0);
+		voice_pending = false;
+		break;
+	case 2:
+		snprintf(voice_queued, sizeof(voice_queued), "%s", vm_string_param(params, 1));
+		voice_pending = true;
+		break;
+	case 3:
+		if (voice_pending) {
+			audio_voice_stop(0);
+			voice_play(voice_queued);
+		}
+		voice_pending = false;
+		break;
+	case 4:
+		set_result(audio_is_playing(AUDIO_CH_VOICE0));
+		break;
+	case 5:
+		set_result(voice_pending);
+		break;
+	default:
+		log_unimplemented("System.function", 7, params);
+	}
+}
+
+/*
+ * System.function[24]: screen records (for redrawing after a load).
+ * 34 bytes each: u16 id, char name[20], u16 p[6]; sorted by id.
+ */
+#define REC_NAME 20
+#define MAX_RECS 512
+struct screen_record { uint16_t id; char name[REC_NAME + 1]; uint16_t p[6]; };
+static struct screen_record recs[MAX_RECS];
+static unsigned nr_recs = 0;
+
+static void recs_add(struct screen_record *r)
+{
+	if (nr_recs >= MAX_RECS) {
+		WARNING("nonomura: too many screen records");
+		return;
+	}
+	unsigned i = nr_recs;
+	while (i > 0 && recs[i-1].id > r->id) {
+		recs[i] = recs[i-1];
+		i--;
+	}
+	recs[i] = *r;
+	nr_recs++;
+}
+
+static void recs_remove_id(uint16_t id)
+{
+	unsigned j = 0;
+	for (unsigned i = 0; i < nr_recs; i++) {
+		if (recs[i].id != id)
+			recs[j++] = recs[i];
+	}
+	nr_recs = j;
+}
+
+static void nonomura_screen_records(struct param_list *params)
+{
+	switch (param_or(params, 0, 0)) {
+	case 0: nr_recs = 0; break;
+	case 1: recs_remove_id(param_or(params, 1, 0)); break;
+	case 4: {
+		struct screen_record r = { .id = param_or(params, 1, 0) };
+		snprintf(r.name, sizeof(r.name), "%s", str_param(params, 2));
+		for (unsigned k = 0; k < 6; k++)
+			r.p[k] = param_or(params, 3 + k, 0);
+		recs_add(&r);
+		break;
+	}
+	case 5: {
+		unsigned i = param_or(params, 1, 0);
+		mem_set_var16(18, i < nr_recs ? recs[i].id : 0xffff);
+		break;
+	}
+	case 6: {
+		unsigned i = param_or(params, 1, 0);
+		uint32_t dst = param_or(params, 3, 0);
+		if (i < nr_recs && dst < sizeof(struct memory) - 32) {
+			memset(memory_raw + dst, 0, 32);
+			memcpy(memory_raw + dst, recs[i].name, REC_NAME);
+		}
+		break;
+	}
+	case 7: {
+		unsigned i = param_or(params, 1, 0), k = param_or(params, 2, 0);
+		if (i < nr_recs && k < 6)
+			mem_set_var16(18, recs[i].p[k]);
+		break;
+	}
+	default: // 2 read / 3 write: N3 (save files)
+		log_unimplemented("System.function", 24, params);
+	}
+}
+
+/*
+ * System.function[14](addr): run the menu entry at addr (draws its text);
+ * [20](addr): var32[18] = length of its text; [16](i): menu number.
+ */
+static void nonomura_draw_string(struct param_list *params)
+{
+	uint32_t addr = param_or(params, 0, 0);
+	if (addr >= sizeof(struct memory))
+		return;
+	struct vm_pointer saved_ip = vm.ip;
+	vm.ip.code = memory_raw;
+	vm.ip.ptr = addr;
+	game->vm.exec();
+	vm.ip = saved_ip;
+}
+
+static void nonomura_strlen(struct param_list *params)
+{
+	uint32_t addr = param_or(params, 0, 0);
+	if (addr + 1 >= sizeof(struct memory)) {
+		set_result(0);
+		return;
+	}
+	char *str = mem_get_cstring(addr + 1);
+	set_result(str ? strlen(str) : 0);
+}
+
+static void nonomura_menu_get_no(struct param_list *params)
+{
+	menu_get_no(param_or(params, 0, 0));
+}
+
+static void nonomura_get_time(struct param_list *params)
+{
+	set_result(vm_get_ticks());
+}
+
+// System.function[17](addr): date and time as 7 u16 (year, month, weekday, day, h, m, s)
+static void nonomura_get_date(struct param_list *params)
+{
+	uint32_t addr = param_or(params, 0, 0);
+	if (addr + 14 > sizeof(struct memory))
+		return;
+	time_t t = time(NULL);
+	struct tm *tm = localtime(&t);
+	uint16_t v[7] = { tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_wday, tm->tm_mday,
+		tm->tm_hour, tm->tm_min, tm->tm_sec };
+	for (unsigned i = 0; i < 7; i++)
+		le_put16(memory_raw, addr + i * 2, v[i]);
+}
+
+// System.function[27]: AI5WIN.INI (0, section, key[, default]) -> var16[18]; (1, s, k, v)
+static void nonomura_settings(struct param_list *params)
+{
+	const char *section = vm_string_param(params, 1);
+	const char *key = vm_string_param(params, 2);
+	if (vm_expr_param(params, 0) == 0) {
+		const char *v = config_ini_get(section, key);
+		mem_set_var16(18, v ? atoi(v) : param_or(params, 3, 0));
+	} else {
+		char buf[16];
+		snprintf(buf, sizeof(buf), "%u", (unsigned)param_or(params, 3, 0));
+		config_ini_set(section, key, buf);
+	}
+}
+
+// not done yet (N3): save data, backlog, read marks, IME
+static void nonomura_savedata(struct param_list *params)
+{
+	log_unimplemented("System.function", 4, params);
+}
+
+static void nonomura_backlog(struct param_list *params)
+{
+	switch (param_or(params, 0, 0)) {
+	case 0: case 1: case 2: break;
+	case 3: set_result(0); break;
+	default: log_unimplemented("System.function", 19, params);
+	}
+}
+
+static void nonomura_read_flags(struct param_list *params)
+{
+	switch (param_or(params, 0, 0)) {
+	case 0: case 1: case 2: case 3: break;
+	case 4: mem_set_var16(18, 0); break;
+	default: log_unimplemented("System.function", 26, params);
+	}
+}
+
+#define SYS_LOG(n) static void nonomura_sys##n(struct param_list *params) \
+	{ log_unimplemented("System.function", n, params); }
+SYS_LOG(15)
+SYS_LOG(22)
+SYS_LOG(23)
+SYS_LOG(28)
+
+/*
+ * Util (AI5WIN.exe 0x411330), (n, ...):
+ *   0 (x, y)              display offset (screen shake)
+ *   1 (src, x, y, w, h)   fade the rectangle from surface src onto the screen
+ *   3/4 (x, y, w, h, dir, mask) mask wipes from the back buffer with NN.bin
+ *   5 (0)                 show the message window as a menu: hide 0 if
+ *                         visible, show 1; (5, 1) hide 1
+ *   6 (x, y, w, h, surf)  alpha 0x80 on surface rows (the code overruns the
+ *                         rectangle: everything from row y+h-1 up to row 0)
+ *   9 (0/1)               window menu bar items (ignored)
+ *   10 (0) region 7 for a dialog, (1) var16[18] = its result (ignored)
+ */
+static void util_fade_rect(struct param_list *params)
+{
+	unsigned src = param_or(params, 1, 0);
+	int x = (int16_t)param_or(params, 2, 0), y = (int16_t)param_or(params, 3, 0);
+	int w = (int16_t)param_or(params, 4, 0), h = (int16_t)param_or(params, 5, 0);
+	gfx_copy(x, y, w, h, 0, x, y, FADE_SURFACE);
+	vm_timer_t timer = vm_timer_create();
+	for (unsigned a = 0; a < 256; a += 16) {
+		if (input_down(INPUT_SHIFT) || input_down(INPUT_CTRL))
+			break;
+		gfx_copy(x, y, w, h, FADE_SURFACE, x, y, 0);
+		gfx_blend(x, y, w, h, src, x, y, 0, a);
+		vm_peek();
+		vm_timer_tick(&timer, 15);
+	}
+	gfx_copy(x, y, w, h, src, x, y, 0);
+}
+
+static void util_mask_wipe(struct param_list *params)
+{
+	int x = (int16_t)param_or(params, 1, 0), y = (int16_t)param_or(params, 2, 0);
+	int w = (int16_t)param_or(params, 3, 0), h = (int16_t)param_or(params, 4, 0);
+	unsigned mask_no = param_or(params, 6, 0);
+	char name[16];
+	snprintf(name, sizeof(name), "%02u.bin", mask_no);
+	struct archive_data *msk = asset_data_load(name);
+	if (!msk || msk->size < 640 * 480 || !clip(&x, &y, &w, &h)) {
+		if (msk)
+			archive_data_release(msk);
+		gfx_copy(0, 0, 640, 480, BACK_SURFACE, 0, 0, 0);
+		return;
+	}
+	bool reverse = param_or(params, 5, 0) == 1;
+	SDL_Surface *dst = gfx_get_surface(0), *src = gfx_get_surface(BACK_SURFACE);
+	unsigned bpp = dst->format->BytesPerPixel;
+	vm_timer_t timer = vm_timer_create();
+	const unsigned step = 16;
+	for (unsigned t = step; t < 256 + step && !input_down(INPUT_CTRL); t += step) {
+		unsigned lo = t - step, hi = min(t, 256u);
+		SDL_LockSurface(dst);
+		SDL_LockSurface(src);
+		for (int yy = y; yy < y + h; yy++) {
+			const uint8_t *m = msk->data + yy * 640;
+			uint8_t *d = (uint8_t*)dst->pixels + yy * dst->pitch;
+			const uint8_t *sp = (const uint8_t*)src->pixels + yy * src->pitch;
+			for (int xx = x; xx < x + w; xx++) {
+				unsigned v = reverse ? 255 - m[xx] : m[xx];
+				if (v >= lo && v < hi)
+					memcpy(d + xx * bpp, sp + xx * bpp, bpp);
+			}
+		}
+		SDL_UnlockSurface(src);
+		SDL_UnlockSurface(dst);
+		gfx_dirty(0, x, y, w, h);
+		vm_peek();
+		vm_timer_tick(&timer, 16);
+	}
+	archive_data_release(msk);
+	gfx_copy(x, y, w, h, BACK_SURFACE, x, y, 0);
+}
+
+/*
+ * Title menu (Util 10; AI5WIN.exe class with vtable 0x45190c: init 0x42d100,
+ * update 0x42d440, activate 0x42d500, up/down 0x42cd90/0x42ce00).
+ * Items: 0 start, then 1 load (var4[4008]), 2 CG (4013), 3 scenes (4014),
+ * 4 music (4015), 5 ending (4011) when their flag is 1. Buttons are 408x36
+ * at x 116, centered for 6; images in surface 4 (titile_pt.gcc) at
+ * (0, (item * 3 + state) * 36), state 0 normal, 1 highlighted, 2 pressed.
+ * Result: var16[18] = item + 1.
+ */
+#define TM_X 116
+#define TM_W 408
+#define TM_H 36
+
+static bool open_all(void)
+{
+	const char *v = getenv("AI5_OPEN_ALL");
+	return v && *v == '1';
+}
+
+static void title_button(unsigned i, unsigned item, int y0, unsigned state)
+{
+	int y = y0 + i * TM_H;
+	int sy = (item * 3 + state) * TM_H;
+	gfx_copy(0, sy, TM_W, TM_H, 4, TM_X, y, TITLE_SURFACE);
+	alpha_copy(0, sy, TM_W, TM_H, 4, TM_X, y, TITLE_SURFACE, false);
+}
+
+static void util_title_menu(void)
+{
+	static const unsigned flags[] = { 0, 4008, 4013, 4014, 4015, 4011 };
+	unsigned items[6], n = 0;
+	for (unsigned i = 0; i < 6; i++) {
+		if (!flags[i] || mem_get_var4(flags[i]) == 1 || open_all())
+			items[n++] = i;
+	}
+	int y0 = ((6 - n) * TM_H) / 2 + 244;
+	gfx_fill(0, 0, SCREEN_W, SCREEN_H, TITLE_SURFACE, 0);
+	alpha_fill(0, 0, SCREEN_W, SCREEN_H, TITLE_SURFACE, 0);
+	for (unsigned i = 0; i < n; i++)
+		title_button(i, items[i], y0, 0);
+	regions[7].used = regions[7].visible = true;
+	regions[7].x1 = TM_X;
+	regions[7].y1 = y0;
+	regions[7].x2 = TM_X + TM_W;
+	regions[7].y2 = y0 + n * TM_H;
+	regions_compose();
+
+	int sel = -1;
+	unsigned prev_x = ~0u, prev_y = ~0u;
+	int result = -1;
+	while (result < 0) {
+		unsigned mx, my;
+		cursor_get_pos(&mx, &my);
+		int hover = sel;
+		if (mx != prev_x || my != prev_y) {
+			prev_x = mx;
+			prev_y = my;
+			hover = -1;
+			if ((int)mx >= TM_X && (int)mx < TM_X + TM_W && (int)my >= y0
+					&& (int)my < y0 + (int)n * TM_H)
+				hover = (my - y0) / TM_H;
+		}
+		if (input_down(INPUT_UP)) {
+			hover = sel <= 0 ? 0 : sel - 1;
+			input_wait_until_up(INPUT_UP);
+		} else if (input_down(INPUT_DOWN)) {
+			hover = sel < 0 ? 0 : min(sel + 1, (int)n - 1);
+			input_wait_until_up(INPUT_DOWN);
+		}
+		if (hover != sel) {
+			if (sel >= 0)
+				title_button(sel, items[sel], y0, 0);
+			sel = hover;
+			if (sel >= 0)
+				title_button(sel, items[sel], y0, 1);
+			regions_compose();
+		}
+		if (input_down(INPUT_ACTIVATE) && sel >= 0) {
+			title_button(sel, items[sel], y0, 2);
+			regions_compose();
+			input_wait_until_up(INPUT_ACTIVATE);
+			result = items[sel] + 1;
+			break;
+		}
+		vm_peek();
+		vm_delay(16);
+	}
+	regions[7].visible = false;
+	regions_compose();
+	mem_set_var16(18, result);
+}
+
+static void nonomura_util(struct param_list *params)
+{
+	switch (param_or(params, 0, 0)) {
+	case 0:
+		// TODO: shake (display offset)
+		break;
+	case 1:
+		util_fade_rect(params);
+		break;
+	case 3:
+	case 4:
+		util_mask_wipe(params);
+		break;
+	case 5:
+		if (param_or(params, 1, 0) == 0) {
+			if (regions[0].visible)
+				regions[0].visible = false;
+			regions[1].visible = true;
+		} else {
+			regions[1].visible = false;
+		}
+		regions_compose();
+		break;
+	case 6: {
+		int y = (int16_t)param_or(params, 2, 0), h = (int16_t)param_or(params, 4, 0);
+		unsigned s = param_or(params, 5, 0);
+		alpha_fill(0, 0, SCREEN_W, y + h, s, 0x80);
+		surface_changed(s);
+		break;
+	}
+	case 9:
+		break;
+	case 10:
+		if (param_or(params, 1, 0) == 1)
+			util_title_menu();
+		break;
+	default:
+		log_unimplemented("Util", param_or(params, 0, 0), params);
+	}
+}
+
+static void nonomura_stmt_util(void)
+{
+	struct param_list params = {0};
+	game->vm.read_params(&params);
+	if (unlikely(params.nr_params < 1))
+		VM_ERROR("Util without parameters");
+	nonomura_util(&params);
+}
+
+static void nonomura_defmenu(void)
+{
+	vm_stmt_defmenu();
+	mem_set_sysvar16(mes_sysvar16_nr_menu_entries, menu_count_entries());
+}
+
+/*
+ * menuexec(n): procedures 0-9 of the current subroutine are the menu
+ *   8 = init, 9 = update, 2 = activate, 3 = cancel, 4-7 = up/down/left/right.
+ * The menu ends when System.flags & 0x4 is set.
+ */
+static void nonomura_menuexec(void)
+{
+	struct param_list params = {0};
+	game->vm.read_params(&params);
+	menu_reset();
+	vm_call_procedure(8);
+	while (!vm_flag_is_on(FLAG_MENU_RETURN) && !vm_flag_is_on(FLAG_RETURN)) {
+		vm_call_procedure(9);
+		if (vm_flag_is_on(FLAG_MENU_RETURN))
+			break;
+		if (input_down(INPUT_ACTIVATE)) {
+			vm_call_procedure(2);
+			input_wait_until_up(INPUT_ACTIVATE);
+		} else if (input_down(INPUT_CANCEL)) {
+			vm_call_procedure(3);
+			input_wait_until_up(INPUT_CANCEL);
+		} else if (input_down(INPUT_UP)) {
+			vm_call_procedure(4);
+			input_wait_until_up(INPUT_UP);
+		} else if (input_down(INPUT_DOWN)) {
+			vm_call_procedure(5);
+			input_wait_until_up(INPUT_DOWN);
+		} else if (input_down(INPUT_LEFT)) {
+			vm_call_procedure(6);
+			input_wait_until_up(INPUT_LEFT);
+		} else if (input_down(INPUT_RIGHT)) {
+			vm_call_procedure(7);
+			input_wait_until_up(INPUT_RIGHT);
+		} else {
+			vm_peek();
+			vm_delay(16);
+		}
+	}
+}
+
+// statement 0x17 n: save point (sysvar32[8] = n); 0x18 expr: jump to save point
+static void nonomura_stmt_save_point(void)
+{
+	uint32_t n = le_get32(vm.ip.code, vm.ip.ptr);
+	vm.ip.ptr += 4;
+	mem_set_sysvar32(8, n);
+}
+
+static void nonomura_stmt_jump_save_point(void)
+{
+	uint32_t n = vm_eval();
+	if (n >= vm_mes_table_size) {
+		WARNING("nonomura: invalid save point %u", n);
+		return;
+	}
+	vm.ip.ptr = vm_mes_table[n];
+}
+
+static void nonomura_mem_restore(void)
+{
+	mem_set_sysvar16_ptr(SYSVAR16_OFF);
+	mem_set_sysvar32(mes_sysvar32_memory, offsetof(struct memory, mem16));
+	mem_set_sysvar32(mes_sysvar32_menu_entry_addresses,
+		offsetof(struct memory, menu_entry_addresses));
+	mem_set_sysvar32(mes_sysvar32_menu_entry_numbers,
+		offsetof(struct memory, menu_entry_numbers));
+	// work areas of the original engine (files are loaded at file_data + 0)
+	mem_set_sysvar32(mes_sysvar32_data_offset, 0x300000);
+	mem_set_sysvar32(mes_sysvar32_mpx_offset, 0x380000);
+	mem_set_sysvar32(mes_sysvar32_cg_offset, offsetof(struct memory, file_data) + 0x400000);
+	mem_set_sysvar16(0, HEAP_OFF);
+}
+
+static void nonomura_mem_init(void)
+{
+	memory_ptr.mes_name = memory_raw;
+	memory_ptr.var4 = memory_raw + VAR4_OFF;
+	memory_ptr.system_var16_ptr = memory_raw + SV16_PTR_OFF;
+	memory_ptr.var16 = memory_raw + VAR16_OFF;
+	memory_ptr.system_var16 = memory_raw + SYSVAR16_OFF;
+	memory_ptr.var32 = memory_raw + VAR32_OFF;
+	memory_ptr.system_var32 = memory_raw + SYSVAR32_OFF;
+	vm_args = (uint32_t*)(memory_raw + ARGS_OFF);
+
+	mem_set_sysvar16(mes_sysvar16_text_start_x, 0);
+	mem_set_sysvar16(mes_sysvar16_text_start_y, 0);
+	mem_set_sysvar16(mes_sysvar16_text_end_x, 640);
+	mem_set_sysvar16(mes_sysvar16_text_end_y, 480);
+	nonomura_mem_restore();
+
+	// debugging: NN_DEBUG_SET="4016:1,4008:1" sets var4 values at start
+	const char *set = getenv("NN_DEBUG_SET");
+	while (set && *set) {
+		unsigned i, v;
+		if (sscanf(set, "%u:%u", &i, &v) == 2 && i < VAR4_SIZE)
+			memory_raw[VAR4_OFF + i] = v;
+		set = strchr(set, ',');
+		if (set)
+			set++;
+	}
+
+	// AI5WIN.exe 0x405770
+	mem_set_sysvar16(23, BACK_SURFACE);
+	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags) | 0x402 | 0x8000;
+	const char *play = config_ini_get("DispEffect", "Play");
+	if (play && atoi(play) == 1)
+		flags |= 0x2000;
+	mem_set_sysvar16(mes_sysvar16_flags, flags);
+}
+
+static void nonomura_init(void)
+{
+	for (unsigned i = 0; i < NR_SURFACES; i++)
+		alpha_get(i);
+	// the window background is transparent until text is drawn
+	memset(alpha_get(6), 0, SCREEN_W * SCREEN_H);
+	memset(alpha_get(3), 0, SCREEN_W * SCREEN_H);
+	memset(alpha_get(7), 0, SCREEN_W * SCREEN_H);
+}
+
+static void nonomura_game_update(void)
+{
+	ax_update();
+	nonomura_update();
+}
+
+struct game game_nonomura = {
+	.id = GAME_NONOMURA,
+	.surface_sizes = {
+		[0 ... NR_SURFACES - 1] = { 640, 480 },
+		[NR_SURFACES ... 19] = { 0, 0 },
+	},
+	.bpp = 24,
+	.var4_size = VAR4_SIZE,
+	.mem16_size = MEM16_SIZE,
+	.mem_init = nonomura_mem_init,
+	.mem_restore = nonomura_mem_restore,
+	.init = nonomura_init,
+	.update = nonomura_game_update,
+	.draw_text_zen = nonomura_draw_text,
+	.draw_text_han = nonomura_draw_text,
+	.vm = VM_AI5,
+	.expr_op = {
+		DEFAULT_EXPR_OP,
+		[0xf3] = vm_expr_cflag,
+		[0xf5] = vm_expr_eflag,
+		[0xf6] = vm_expr_arg_const,
+		[0xf7] = vm_expr_arg_expr,
+		[0xf8] = vm_expr_var32,
+		[0xf9] = vm_expr_ptr32_get32,
+	},
+	.stmt_op = {
+		[0x01] = vm_stmt_txt_no_log,
+		[0x02] = vm_stmt_str_no_log,
+		[0x03] = vm_stmt_set_flag_const16,
+		[0x04] = vm_stmt_set_var16_const8,
+		[0x05] = vm_stmt_set_flag_expr,
+		[0x06] = vm_stmt_ptr16_set8,
+		[0x07] = vm_stmt_ptr16_set16,
+		[0x08] = vm_stmt_ptr32_set32,
+		[0x09] = vm_stmt_set_arg_const,
+		[0x0a] = vm_stmt_set_arg_expr,
+		[0x0b] = vm_stmt_jz,
+		[0x0c] = vm_stmt_jmp,
+		[0x0d] = vm_stmt_sys,
+		[0x0e] = vm_stmt_mesjmp,
+		[0x0f] = vm_stmt_mescall,
+		[0x10] = nonomura_defmenu,
+		[0x11] = vm_stmt_call,
+		[0x12] = nonomura_stmt_util,
+		[0x13] = vm_stmt_line,
+		[0x14] = vm_stmt_defproc,
+		[0x15] = nonomura_menuexec,
+		[0x16] = vm_stmt_set_var32_const8,
+		[0x17] = nonomura_stmt_save_point,
+		[0x18] = nonomura_stmt_jump_save_point,
+		[0x19] = vm_stmt_nop,
+		[0x1a] = vm_stmt_nop,
+		[0x1b] = vm_stmt_skip_params,
+		[0x1c] = vm_stmt_defsub,
+		[0x1d] = vm_stmt_callsub,
+		[0x1f] = vm_stmt_skip_dword,
+	},
+	.sys = {
+		[0]  = nonomura_set_font_size,
+		[1]  = nonomura_print_number,
+		[2]  = nonomura_cursor,
+		[3]  = nonomura_ax,
+		[4]  = nonomura_savedata,
+		[5]  = nonomura_bgm,
+		[6]  = nonomura_se,
+		[7]  = nonomura_voice,
+		[8]  = nonomura_load,
+		[9]  = nonomura_load_image,
+		[10] = nonomura_present,
+		[11] = nonomura_graphics,
+		[12] = nonomura_wait,
+		[13] = nonomura_set_colors,
+		[14] = nonomura_draw_string,
+		[15] = nonomura_sys15,
+		[16] = nonomura_menu_get_no,
+		[17] = nonomura_get_date,
+		[18] = nonomura_check_input,
+		[19] = nonomura_backlog,
+		[20] = nonomura_strlen,
+		[21] = nonomura_regions,
+		[22] = nonomura_sys22,
+		[23] = nonomura_sys23,
+		[24] = nonomura_screen_records,
+		[25] = nonomura_pic_cache,
+		[26] = nonomura_read_flags,
+		[27] = nonomura_settings,
+		[28] = nonomura_sys28,
+		[29] = nonomura_get_time,
+	},
+	.util = {
+		[0 ... GAME_MAX_UTIL-1] = nonomura_util,
+	},
+	.flags = {
+		// engine-only: 0x8000 is not "return" in AI5WIN.exe (set at start,
+		// cleared while a menu bar dialog is open) and the scripts set it right
+		// before jump(); 0x0800 is not used by any script
+		[FLAG_RETURN] = 0x0800,
+		[FLAG_MENU_RETURN] = 0x0004,
+		[FLAG_WAIT_KEYUP] = FLAG_ALWAYS_ON,
+	},
+};

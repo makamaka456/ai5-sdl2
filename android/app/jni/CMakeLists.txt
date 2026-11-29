@@ -109,6 +109,7 @@ add_library(main SHARED
 	${ENGINE}/encoding.c
 	${ENGINE}/gfx.c
 	${ENGINE}/hanahebi.c
+	${ENGINE}/nonomura.c
 	${ENGINE}/ini.c
 	${ENGINE}/input.c
 	${ENGINE}/isaku/isaku.c

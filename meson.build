@@ -52,6 +52,7 @@ sources = [
   'src/ini.c',
   'src/input.c',
   'src/hanahebi.c',
+  'src/nonomura.c',
   'src/isaku/isaku.c',
   'src/isaku/item_window.c',
   'src/kakyuusei.c',
