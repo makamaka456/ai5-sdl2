@@ -29,21 +29,22 @@ NOCTRL = bool(os.environ.get('NOCTRL')); PINT = float(os.environ.get('PINT', '3'
 if not NOCTRL: xd('keydown', 'Control_L')
 pos = 0; block = []; block_t = 0; seen_count = {}; events = []; t0 = time.time(); last_growth = time.time(); last_n = 0
 nshots = 0; pshots = 0; last_p = time.time(); result = 'TIMEOUT'; choices_done = 0; picks = []
+ptr = [0]
 def choose(texts):
-    global choices_done
-    key = '|'.join(texts)
-    best, bi = 0, None
+    """follow the walkthrough in order: compare each entry with the next few expected lines"""
+    best, bi, bj = 0, None, None
     for i, t in enumerate(texts):
         nt = norm(t)
-        for j, l in enumerate(lines):
+        for j in range(ptr[0], min(len(lines), ptr[0] + 6)):
             if used[j]: continue
-            r = difflib.SequenceMatcher(None, nt, norm(l)).ratio()
+            r = difflib.SequenceMatcher(None, nt, norm(lines[j])).ratio() - 0.02 * (j - ptr[0])
             if r > best: best, bi, bj = r, i, j
-    if best >= 0.55:
-        used[bj] = True; picks.append((best, texts[bi])); return bi, f'match {best:.2f}'
-    c = seen_count.setdefault(key, [0] * len(texts))
+    if best >= 0.40:
+        used[bj] = True; ptr[0] = bj + 1; picks.append((best, texts[bi])); return bi, f'match {best:.2f} line {bj}'
+    # no line expected here ("any command"): try entries not pressed yet
+    key = '|'.join(texts); c = seen_count.setdefault(key, [0] * len(texts))
     i = min(range(len(texts)), key=lambda k: c[k]); c[i] += 1
-    picks.append((0, texts[i])); return i, 'nomatch->unseen'
+    picks.append((0, texts[i])); return i, 'any->unseen'
 while time.time() - t0 < MAXS:
     time.sleep(0.2)
     if p.poll() is not None: result = f'EXIT_{p.returncode}'; break

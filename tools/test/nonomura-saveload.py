@@ -26,14 +26,16 @@ for line in open(WT, encoding='utf8'):
     if m: cur = m.group(1); sec.setdefault(cur, []); continue
     if cur and t and not t.startswith('('): sec[cur].append(t)
 lines = sec[os.environ.get('ENDING', '2')]; used = [False] * len(lines); seen = {}
+ptr = [0]
 def choose(texts):
-    best, bi, bj = 0, 0, None
+    best, bi, bj = 0, None, None
     for i, t in enumerate(texts):
-        for j, l in enumerate(lines):
+        nt = norm(t)
+        for j in range(ptr[0], min(len(lines), ptr[0] + 6)):
             if used[j]: continue
-            r = difflib.SequenceMatcher(None, norm(t), norm(l)).ratio()
+            r = difflib.SequenceMatcher(None, nt, norm(lines[j])).ratio() - 0.02 * (j - ptr[0])
             if r > best: best, bi, bj = r, i, j
-    if best >= 0.55: used[bj] = True; return bi
+    if best >= 0.40: used[bj] = True; ptr[0] = bj + 1; return bi
     c = seen.setdefault('|'.join(texts), [0] * len(texts)); i = min(range(len(texts)), key=lambda k: c[k]); c[i] += 1; return i
 def handle_choice():
     L = log(); idx = [i for i, l in enumerate(L) if 'CHOICE 0 ' in l]
@@ -61,6 +63,8 @@ while cyc < CYC and time.time() - t0 < 3000 and p.poll() is None:
     if not re.match(r's\d+', mes, re.I): continue
     shot(f'{OUT}/c{cyc:02d}_A.png'); time.sleep(1.2); shot(f'{OUT}/c{cyc:02d}_A2.png')
     if np.abs(img(f'{OUT}/c{cyc:02d}_A.png') - img(f'{OUT}/c{cyc:02d}_A2.png')).sum(-1).__gt__(60).mean() > 0.002: continue
+    _g = np.asarray(Image.open(f'{OUT}/c{cyc:02d}_A.png').convert('L')).astype(int)
+    if _g[:370].mean() < 3 and _g[380:460, 10:630].mean() < 3: continue   # blackout gap without a message window
     # save to slot 7
     xd('click', 3); time.sleep(1.5); xd('mousemove', 852, 274); time.sleep(0.4); xd('click', 1); time.sleep(2)
     xd('mousemove', 600, 548); time.sleep(0.4); xd('click', 1); time.sleep(1.2)
