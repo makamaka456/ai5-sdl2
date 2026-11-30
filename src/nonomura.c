@@ -1026,6 +1026,17 @@ static void bl_add_text(const char *text);
 static void nonomura_draw_text(const char *text)
 {
 	bl_add_text(text);
+	// test (NN_DEBUG_CHOICE=1): log the in-window choice list (LIBLARY sub 5
+	// draws entry i at y = 8 + 18 i in its first band)
+	if (vm.ip.code == memory_raw && debug_on("NN_DEBUG_CHOICE") &&
+			mem_get_sysvar16(mes_sysvar16_text_cursor_x) == 16) {
+		int cy = mem_get_sysvar16(mes_sysvar16_text_cursor_y);
+		if (cy >= 8 && cy < 8 + 3 * 18 && (cy - 8) % 18 == 0) {
+			string u = ai5_cstring_to_utf8(text, 0);
+			NOTICE("CHOICE %d %s", (cy - 8) / 18, u);
+			string_free(u);
+		}
+	}
 	if (debug_on("NN_DEBUG_TEXT")) {
 		string utf8 = ai5_cstring_to_utf8(text, 0);
 		NOTICE("text dst=%u cur=%u,%u \"%s\"", mem_get_sysvar16(mes_sysvar16_dst_surface),
