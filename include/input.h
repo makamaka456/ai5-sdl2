@@ -55,6 +55,7 @@ void handle_events(void);
 void input_touch_direct(bool on);
 void input_key_event(enum input_event_type type, bool down);
 bool input_down(enum input_event_type type);
+unsigned input_press_count(enum input_event_type type);
 void _input_wait_until_up(enum input_event_type type);
 void input_wait_until_up(enum input_event_type type);
 enum input_event_type parse_input_event_type(const char *str);

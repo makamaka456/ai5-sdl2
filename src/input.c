@@ -56,6 +56,8 @@ static bool controller_ltrigger_mapped_explicitly = false;
 static bool controller_rtrigger_mapped_explicitly = false;
 
 static uint32_t key_down_timestamp[INPUT_NR_INPUTS] = {0};
+// number of presses so far (input_press_count)
+static unsigned key_press_count[INPUT_NR_INPUTS] = {0};
 static bool key_down[INPUT_NR_INPUTS] = {0};
 static bool two_finger_cancel = false;
 
@@ -202,8 +204,10 @@ void input_key_event(enum input_event_type type, bool down)
 		return;
 	assert(type >= 0 && type < INPUT_NR_INPUTS);
 	key_down[type] = down;
-	if (down)
+	if (down) {
 		key_down_timestamp[type] = SDL_GetTicks();
+		key_press_count[type]++;
+	}
 }
 
 static void key_event(SDL_KeyboardEvent *ev, bool down)
@@ -227,8 +231,10 @@ static void mouse_event(SDL_MouseButtonEvent *ev, bool down)
 	if (type == INPUT_NONE)
 		return;
 	key_down[type] = down;
-	if (down)
+	if (down) {
 		key_down_timestamp[type] = SDL_GetTicks();
+		key_press_count[type]++;
+	}
 }
 
 static void push_mouse_button(int button, bool down);
@@ -257,8 +263,10 @@ static void controller_button_event(SDL_ControllerButtonEvent *ev)
 	if ((int)type < 0 || type >= INPUT_NR_INPUTS)
 		return;
 	key_down[type] = down;
-	if (down)
+	if (down) {
 		key_down_timestamp[type] = SDL_GetTicks();
+		key_press_count[type]++;
+	}
 }
 
 static vm_timer_t controller_poll_timer = 0;
@@ -670,6 +678,18 @@ static bool analog_dpad_down(float x, float y, enum input_event_type type)
 	default:
 		return false;
 	}
+}
+
+/*
+ * Presses of an input so far: a loop that compares counts does not miss a
+ * click whose press and release were both handled while it was busy
+ * (input_down() only sees a press for 30 ms).
+ */
+unsigned input_press_count(enum input_event_type type)
+{
+	assert(type >= 0 && type < INPUT_NR_INPUTS);
+	handle_events();
+	return key_press_count[type];
 }
 
 bool input_down(enum input_event_type type)

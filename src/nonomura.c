@@ -38,6 +38,7 @@
 #include "nulib.h"
 #include "nulib/little_endian.h"
 #include "nulib/file.h"
+#include "nulib/utfsjis.h"
 #include "ai5/arc.h"
 #include "ai5/cg.h"
 #include "ai5/game.h"
@@ -1044,11 +1045,10 @@ static void nonomura_print_number(struct param_list *params)
  * screen; the previous screen is kept in 11. Modes 0 and 1 copy it back into
  * the back buffer afterwards (same code as Hana to Hebi).
  */
+// [10](1): AI5WIN.exe 0x4206d0 runs the fade with a fixed step of 16 (0x1e8)
 static void crossfade_to(unsigned src)
 {
-	unsigned step = mem_get_var16(5);
-	if (!step || step >= 64)
-		step = 16;
+	const unsigned step = 16;
 	gfx_copy(0, 0, 640, 480, 0, 0, 0, FADE_SURFACE);
 	vm_timer_t timer = vm_timer_create();
 	for (unsigned a = step; a < 256; a += step) {
@@ -1097,7 +1097,8 @@ static void nonomura_load(struct param_list *params)
 	switch (vm_expr_param(params, 0)) {
 	case 0:
 	case 1:
-		vm_load_data_file(vm_string_param(params, 1), param_or(params, 2, 0));
+		// (0, "", offset, 0, address): the name is at the address (after a load)
+		vm_load_data_file(name_param(params, 1, 4), param_or(params, 2, 0));
 		break;
 	case 2:
 	case 3: {
@@ -1209,7 +1210,8 @@ static void nonomura_bgm(struct param_list *params)
 	switch (vm_expr_param(params, 0)) {
 	case 0:
 		if (setting_enabled("Music", "IsMusic")) {
-			audio_bgm_play(vm_string_param(params, 1), false);
+			// after a load the name is at the address in the 4th parameter
+			audio_bgm_play(name_param(params, 1, 3), false);
 			apply_volume(AUDIO_CH_BGM, "Music");
 		}
 		break;
@@ -1243,8 +1245,8 @@ static void nonomura_se(struct param_list *params)
 {
 	switch (vm_expr_param(params, 0)) {
 	case 0:
-		if (setting_enabled("Effect", "IsEffect") && *vm_string_param(params, 1)) {
-			audio_se_play(vm_string_param(params, 1), se_channel(params, 2));
+		if (setting_enabled("Effect", "IsEffect") && *name_param(params, 1, 3)) {
+			audio_se_play(name_param(params, 1, 3), se_channel(params, 2));
 			apply_volume(AUDIO_CH_SE(se_channel(params, 2)), "Effect");
 		}
 		break;
@@ -1305,14 +1307,120 @@ static void nonomura_voice(struct param_list *params)
 }
 
 /*
+ * Save files (AI5WIN.exe 0x41dc30 [4], 0x4211a0 [24], [26]), in SAVEDAT like
+ * the original, or in the launcher's save folder (AI5_SAVE_DIR), where the
+ * files of the original SAVEDAT are copied the first time (never written):
+ *   FLAG%02u          memory 0..0x2000 (FLAG00: global variables + save list)
+ *   SaveData%02u.dat  screen records at the last save point: u32 count +
+ *                     30 records of 34 bytes (u16 id, name[20], u16 p[6])
+ *   MesSkip.dat       "already read" bits, 2142 bytes
+ * Save points: statement 0x17 n sets sysvar32[8] = n and takes a snapshot of
+ * the screen records; a loaded game restarts its MES file, which (seeing
+ * var4[4002] == 1, set while saving by LIBLARY sub 9) redraws the screen from
+ * the records (sub 29) and jumps to the save point with statement 0x18.
+ */
+#define FLAG_SIZE    0x2000
+#define VAR4_START   0x80
+#define VAR4_BYTES   0x1000
+#define SAVE16_START 0x1180 // sysvar16[100]
+#define SAVE8_START  0x1310 // heap
+#define REC_BYTES    34
+#define FILE_RECS    30
+#define RECS_FILE    0x400
+#define MESSKIP_SIZE 2142
+
+static const char *save_path(const char *fmt, unsigned no)
+{
+	static char dir[1024] = "";
+	static char path[1100];
+	char *orig_dir = path_get_icase("SAVEDAT");
+	if (!dir[0]) {
+		if (savedata_dir()) {
+			snprintf(dir, sizeof(dir), "%s", savedata_dir());
+		} else {
+			if (!orig_dir && mkdir_p("SAVEDAT"))
+				WARNING("nonomura: cannot create SAVEDAT");
+			snprintf(dir, sizeof(dir), "%s", orig_dir ? orig_dir : "SAVEDAT");
+		}
+	}
+	char name[64];
+	snprintf(name, sizeof(name), fmt, no);
+	snprintf(path, sizeof(path), "%s/%s", dir, name);
+	char *found = path_get_icase(path);
+	if (found) {
+		snprintf(path, sizeof(path), "%s", found);
+		free(found);
+	} else if (savedata_dir() && orig_dir) {
+		// first use of the launcher folder: start from the original file
+		char src[1100];
+		snprintf(src, sizeof(src), "%s/%s", orig_dir, name);
+		char *o = path_get_icase(src);
+		if (o) {
+			size_t size;
+			uint8_t *data = file_read(o, &size);
+			if (data) {
+				FILE *f = file_open_utf8(path, "wb");
+				if (f) {
+					fwrite(data, size, 1, f);
+					fclose(f);
+				}
+				free(data);
+			}
+			free(o);
+		}
+	}
+	free(orig_dir);
+	return path;
+}
+
+// read `size` bytes at `off` of a save file into buf + off (missing: zeros)
+static void save_read(const char *path, uint8_t *buf, uint32_t off, size_t size)
+{
+	memset(buf + off, 0, size);
+	FILE *f = file_open_utf8(path, "rb");
+	if (!f)
+		return;
+	if (!fseek(f, off, SEEK_SET) && fread(buf + off, 1, size, f) != size)
+		WARNING("nonomura: short save file %s", path);
+	fclose(f);
+}
+
+// write buf[off..off+size] into a save file of `file_size` bytes
+static bool save_write(const char *path, const uint8_t *buf, uint32_t off, size_t size,
+		size_t file_size)
+{
+	uint8_t *all = xcalloc(1, file_size);
+	FILE *f = file_open_utf8(path, "rb");
+	if (f) {
+		if (fread(all, 1, file_size, f)) {}
+		fclose(f);
+	}
+	memcpy(all + off, buf + off, size);
+	f = file_open_utf8(path, "wb");
+	bool ok = f && fwrite(all, file_size, 1, f) == 1;
+	if (f)
+		fclose(f);
+	free(all);
+	if (!ok)
+		WARNING("nonomura: cannot write %s", path);
+	return ok;
+}
+
+/*
  * System.function[24]: screen records (for redrawing after a load).
  * 34 bytes each: u16 id, char name[20], u16 p[6]; sorted by id.
  */
 #define REC_NAME 20
 #define MAX_RECS 512
 struct screen_record { uint16_t id; char name[REC_NAME + 1]; uint16_t p[6]; };
-static struct screen_record recs[MAX_RECS];
-static unsigned nr_recs = 0;
+static struct screen_record recs[MAX_RECS], recs_snap[MAX_RECS];
+static unsigned nr_recs = 0, nr_recs_snap = 0;
+
+static void recs_snapshot(void)
+{
+	memcpy(recs_snap, recs, nr_recs * sizeof(recs[0]));
+	nr_recs_snap = nr_recs;
+}
 
 static void recs_add(struct screen_record *r)
 {
@@ -1372,7 +1480,39 @@ static void nonomura_screen_records(struct param_list *params)
 			mem_set_var16(18, recs[i].p[k]);
 		break;
 	}
-	default: // 2 read / 3 write: N3 (save files)
+	case 2: { // read the records of a save file
+		uint8_t buf[RECS_FILE];
+		save_read(save_path("SaveData%02u.dat", param_or(params, 1, 0)), buf, 0, RECS_FILE);
+		nr_recs = 0;
+		unsigned n = min(le_get32(buf, 0), (uint32_t)FILE_RECS);
+		for (unsigned i = 0; i < n; i++) {
+			const uint8_t *p = buf + 4 + i * REC_BYTES;
+			struct screen_record r = { .id = le_get16(p, 0) };
+			memcpy(r.name, p + 2, REC_NAME);
+			for (unsigned k = 0; k < 6; k++)
+				r.p[k] = le_get16(p, 2 + REC_NAME + k * 2);
+			recs[nr_recs++] = r;
+		}
+		break;
+	}
+	case 3: { // write the snapshot of the last save point
+		uint8_t buf[RECS_FILE] = {0};
+		unsigned n = min(nr_recs_snap, (unsigned)FILE_RECS);
+		if (nr_recs_snap > FILE_RECS)
+			WARNING("nonomura: %u screen records, saving %u", nr_recs_snap, n);
+		le_put32(buf, 0, n);
+		for (unsigned i = 0; i < n; i++) {
+			uint8_t *p = buf + 4 + i * REC_BYTES;
+			le_put16(p, 0, recs_snap[i].id);
+			memcpy(p + 2, recs_snap[i].name, REC_NAME);
+			for (unsigned k = 0; k < 6; k++)
+				le_put16(p, 2 + REC_NAME + k * 2, recs_snap[i].p[k]);
+		}
+		save_write(save_path("SaveData%02u.dat", param_or(params, 1, 0)), buf, 0,
+				RECS_FILE, RECS_FILE);
+		break;
+	}
+	default:
 		log_unimplemented("System.function", 24, params);
 	}
 }
@@ -1418,13 +1558,15 @@ static void nonomura_get_time(struct param_list *params)
 static void nonomura_get_date(struct param_list *params)
 {
 	uint32_t addr = param_or(params, 0, 0);
-	if (addr + 14 > sizeof(struct memory))
+	if (addr + 12 > sizeof(struct memory))
 		return;
 	time_t t = time(NULL);
 	struct tm *tm = localtime(&t);
-	uint16_t v[7] = { tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_wday, tm->tm_mday,
+	// year, month, day, hour, minute, second (the original save list has
+	// no day of the week; 6 words, then the memo at +12)
+	uint16_t v[6] = { tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
 		tm->tm_hour, tm->tm_min, tm->tm_sec };
-	for (unsigned i = 0; i < 7; i++)
+	for (unsigned i = 0; i < 6; i++)
 		le_put16(memory_raw, addr + i * 2, v[i]);
 }
 
@@ -1444,9 +1586,73 @@ static void nonomura_settings(struct param_list *params)
 }
 
 // not done yet (N3): save data, backlog, read marks, IME
+static void nonomura_mem_restore(void);
+static unsigned proc_sp;
+
+static void load_game(unsigned no)
+{
+	save_read(save_path("FLAG%02u", no), memory_raw, 0, FLAG_SIZE);
+	nonomura_mem_restore();
+	mem_set_sysvar16(mes_sysvar16_flags, mem_get_sysvar16(mes_sysvar16_flags) | 0x8);
+	proc_sp = 0;
+	vm_load_mes(mem_mes_name());
+	vm_flag_on(FLAG_RETURN);
+}
+
 static void nonomura_savedata(struct param_list *params)
 {
-	log_unimplemented("System.function", 4, params);
+	unsigned op = param_or(params, 0, 0), no = param_or(params, 1, 0);
+	unsigned start = param_or(params, 2, 0), count = param_or(params, 3, 0);
+	const char *path = save_path("FLAG%02u", no);
+	switch (op) {
+	case 0:
+		load_game(no);
+		break;
+	case 1:
+		if (!save_write(path, memory_raw, 0, FLAG_SIZE, FLAG_SIZE))
+			SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, "저장 실패",
+				"저장 폴더에 쓸 수 없습니다.\n"
+				"저장소 권한(모든 파일 접근)을 확인하세요.", NULL);
+		break;
+	case 2:
+		save_read(path, memory_raw, VAR4_START, VAR4_BYTES);
+		break;
+	case 3: { // merge: the file keeps the larger of each var4 byte
+		uint8_t *buf = xcalloc(1, FLAG_SIZE);
+		save_read(path, buf, 0, FLAG_SIZE);
+		for (unsigned i = 0; i < VAR4_BYTES; i++)
+			buf[VAR4_START + i] = max(buf[VAR4_START + i], memory_raw[VAR4_START + i]);
+		save_write(path, buf, VAR4_START, VAR4_BYTES, FLAG_SIZE);
+		free(buf);
+		break;
+	}
+	case 5: case 6: case 7: case 8: {
+		uint32_t base = op <= 6 ? SAVE16_START : SAVE8_START;
+		uint32_t size = op <= 6 ? 2 : 1;
+		uint32_t off = base + start * size, len = count * size;
+		if (off + len > FLAG_SIZE) {
+			WARNING("nonomura: invalid save range %u+%u", start, count);
+			break;
+		}
+		if (op & 1) {
+			uint8_t *buf = xcalloc(1, FLAG_SIZE);
+			save_read(path, buf, off, len);
+			memcpy(memory_raw + off, buf + off, len);
+			free(buf);
+		} else {
+			save_write(path, memory_raw, off, len, FLAG_SIZE);
+		}
+		break;
+	}
+	case 9: { // the name of the running MES file
+		uint8_t name[0x80] = {0};
+		snprintf((char*)name, sizeof(name), "%s", mem_mes_name());
+		save_write(path, name, 0, sizeof(name), FLAG_SIZE);
+		break;
+	}
+	default:
+		log_unimplemented("System.function", 4, params);
+	}
 }
 
 static void nonomura_backlog(struct param_list *params)
@@ -1458,11 +1664,23 @@ static void nonomura_backlog(struct param_list *params)
 	}
 }
 
+static uint8_t mes_skip[MESSKIP_SIZE];
+
 static void nonomura_read_flags(struct param_list *params)
 {
+	unsigned n = param_or(params, 1, 0);
 	switch (param_or(params, 0, 0)) {
-	case 0: case 1: case 2: case 3: break;
-	case 4: mem_set_var16(18, debug_on("NN_DEBUG_READALL") ? 1 : 0); break;
+	case 0: save_read(save_path("MesSkip.dat", 0), mes_skip, 0, MESSKIP_SIZE); break;
+	case 1: save_write(save_path("MesSkip.dat", 0), mes_skip, 0, MESSKIP_SIZE, MESSKIP_SIZE); break;
+	case 2: memset(mes_skip, 0, MESSKIP_SIZE); break;
+	case 3:
+		if (n / 8 < MESSKIP_SIZE)
+			mes_skip[n / 8] |= 0x80 >> (n % 8);
+		break;
+	case 4:
+		mem_set_var16(18, debug_on("NN_DEBUG_READALL") ||
+				(n / 8 < MESSKIP_SIZE && (mes_skip[n / 8] & (0x80 >> (n % 8)))));
+		break;
 	default: log_unimplemented("System.function", 26, params);
 	}
 }
@@ -1494,7 +1712,6 @@ static void nonomura_sys15(struct param_list *params)
 	mem_set_var16(18, result);
 }
 
-static unsigned proc_sp;
 /*
  * [28] (AI5WIN.exe 0x41f1f0): sets the application's request (+0x98) that
  * the main loop handles: 0 -> 0x40 back to the title, 1 -> 0x10 quit,
@@ -1532,9 +1749,121 @@ static void nonomura_sys28(struct param_list *params)
 	}
 }
 
+/*
+ * [22] memo input (AI5WIN.exe 0x41ede0, the save memo, LIBLARY sub 33):
+ *   (0, max) start, (1) stop, (2) -> var16[18] = 1 if text was entered,
+ *   (3) -> var16[18] (composition state, 0 here), (4, addr, max) copy the
+ *   entered text to addr -> var16[18] = bytes, (5, x, y, w, h, addr) where
+ *   the input is. We take SDL text input; Hangul becomes the Shift-JIS code
+ *   the Korean patch draws it for, other characters their full-width form.
+ */
+static bool ime_on = false;
+static char ime_text[256];
+// LIBLARY sub 33 stops and restarts the input after every character it takes:
+// text typed in between is kept
+#define IME_RESTART_MS 300
+static uint32_t ime_stop_time = 0;
+
+static bool ime_capturing(void)
+{
+	return ime_on || SDL_GetTicks() - ime_stop_time < IME_RESTART_MS;
+}
+
+static bool nonomura_handle_event(SDL_Event *e)
+{
+	if (!ime_capturing() || e->type != SDL_TEXTINPUT)
+		return false;
+	size_t len = strlen(ime_text);
+	snprintf(ime_text + len, sizeof(ime_text) - len, "%s", e->text.text);
+	return true;
+}
+
+static unsigned utf8_next(const char **p)
+{
+	const uint8_t *s = (const uint8_t*)*p;
+	unsigned u, n;
+	if (s[0] < 0x80) { u = s[0]; n = 1; }
+	else if ((s[0] & 0xe0) == 0xc0 && s[1]) { u = ((s[0] & 0x1f) << 6) | (s[1] & 0x3f); n = 2; }
+	else if ((s[0] & 0xf0) == 0xe0 && s[1] && s[2]) {
+		u = ((s[0] & 0x0f) << 12) | ((s[1] & 0x3f) << 6) | (s[2] & 0x3f); n = 3;
+	} else if ((s[0] & 0xf8) == 0xf0 && s[1] && s[2] && s[3]) {
+		u = ((s[0] & 0x07) << 18) | ((s[1] & 0x3f) << 12) | ((s[2] & 0x3f) << 6) | (s[3] & 0x3f);
+		n = 4;
+	} else { u = 0xfffd; n = 1; }
+	*p += n;
+	return u;
+}
+
+// one character in the game's 2-byte encoding, 0 if it has none
+static unsigned ime_char_code(unsigned u)
+{
+	if (u == ' ')
+		u = 0x3000;
+	else if (u > ' ' && u < 0x7f)
+		u += 0xfee0; // full width
+	unsigned c = sjis_remap_from_unicode(u);
+	if (!c && !(u >= 0xac00 && u <= 0xd7a3))
+		c = unicode_to_sjis(u);
+	return c >= 0x8140 ? c : 0;
+}
+
+static void nonomura_ime(struct param_list *params)
+{
+	if (debug_on("NN_DEBUG_IMELOG") && param_or(params, 0, 0) != 2)
+		NOTICE("[22](%u) text \"%s\"", (unsigned)param_or(params, 0, 0), ime_text);
+	switch (param_or(params, 0, 0)) {
+	case 0:
+		if (!ime_capturing()) {
+			ime_text[0] = 0;
+			// testing: NN_DEBUG_IME="text" is typed when the input starts
+			const char *t = getenv("NN_DEBUG_IME");
+			if (t)
+				snprintf(ime_text, sizeof(ime_text), "%s", t);
+		}
+		ime_on = true;
+		SDL_StartTextInput();
+		break;
+	case 1:
+		// (the text input itself stays on until it is really over)
+		ime_on = false;
+		ime_stop_time = SDL_GetTicks();
+		break;
+	case 2:
+		handle_events();
+		mem_set_var16(18, ime_text[0] != 0);
+		break;
+	case 3:
+		mem_set_var16(18, 0);
+		break;
+	case 4: {
+		uint32_t addr = param_or(params, 1, 0);
+		unsigned max = param_or(params, 2, 0), n = 0;
+		const char *p = ime_text;
+		while (*p && n + 2 <= max && addr + n + 2 <= sizeof(struct memory)) {
+			unsigned c = ime_char_code(utf8_next(&p));
+			if (!c)
+				continue;
+			memory_raw[addr + n] = c >> 8;
+			memory_raw[addr + n + 1] = c & 0xff;
+			n += 2;
+		}
+		ime_text[0] = 0;
+		mem_set_var16(18, n);
+		break;
+	}
+	case 5: {
+		SDL_Rect r = { param_or(params, 1, 0), param_or(params, 2, 0),
+			param_or(params, 3, 0), param_or(params, 4, 0) };
+		SDL_SetTextInputRect(&r);
+		break;
+	}
+	default:
+		log_unimplemented("System.function", 22, params);
+	}
+}
+
 #define SYS_LOG(n) static void nonomura_sys##n(struct param_list *params) \
 	{ log_unimplemented("System.function", n, params); }
-SYS_LOG(22)
 SYS_LOG(23)
 
 /*
@@ -1763,39 +2092,67 @@ static void nonomura_defmenu(void)
  *   8 = init, 9 = update, 2 = activate, 3 = cancel, 4-7 = up/down/left/right.
  * The menu ends when System.flags & 0x4 is set.
  */
+static unsigned menu_depth = 0;
+static void menu_proc(unsigned n)
+{
+	if (n != 9 && debug_on("NN_DEBUG_MENU"))
+		NOTICE("menu[%u] proc %u (var16[9]=%x var16[13]=%u)", menu_depth, n,
+				mem_get_var16(9), mem_get_var16(13));
+	vm_call_procedure(n);
+}
+
 static void nonomura_menuexec(void)
 {
 	struct param_list params = {0};
 	game->vm.read_params(&params);
 	menu_reset();
-	vm_call_procedure(8);
+	menu_depth++;
+	unsigned act_seen = input_press_count(INPUT_ACTIVATE);
+	unsigned cancel_seen = input_press_count(INPUT_CANCEL);
+	menu_proc(8);
 	while (!vm_flag_is_on(FLAG_MENU_RETURN) && !vm_flag_is_on(FLAG_RETURN)) {
-		vm_call_procedure(9);
+		menu_proc(9);
 		if (vm_flag_is_on(FLAG_MENU_RETURN))
 			break;
-		if (input_down(INPUT_ACTIVATE)) {
-			vm_call_procedure(2);
+		// count presses too: a quick click can come and go while a
+		// nested menu (e.g. the save dialog) is busy drawing
+		unsigned act = input_press_count(INPUT_ACTIVATE);
+		unsigned cancel = input_press_count(INPUT_CANCEL);
+		if (debug_on("NN_DEBUG_MENU") && (act != act_seen || cancel != cancel_seen))
+			NOTICE("menu[%u] presses %u/%u seen %u/%u", menu_depth, act, cancel, act_seen, cancel_seen);
+		if (input_down(INPUT_ACTIVATE) || act != act_seen) {
+			act_seen = act;
+			// a tap moves the cursor and clicks at once: update the
+			// item under the cursor first (procedure 9 hit-tests)
+			menu_proc(9);
+			if (vm_flag_is_on(FLAG_MENU_RETURN))
+				break;
+			menu_proc(2);
 			input_wait_until_up(INPUT_ACTIVATE);
-		} else if (input_down(INPUT_CANCEL)) {
-			vm_call_procedure(3);
+			act_seen = input_press_count(INPUT_ACTIVATE);
+		} else if (input_down(INPUT_CANCEL) || cancel != cancel_seen) {
+			cancel_seen = cancel;
+			menu_proc(3);
 			input_wait_until_up(INPUT_CANCEL);
+			cancel_seen = input_press_count(INPUT_CANCEL);
 		} else if (input_down(INPUT_UP)) {
-			vm_call_procedure(4);
+			menu_proc(4);
 			input_wait_until_up(INPUT_UP);
 		} else if (input_down(INPUT_DOWN)) {
-			vm_call_procedure(5);
+			menu_proc(5);
 			input_wait_until_up(INPUT_DOWN);
 		} else if (input_down(INPUT_LEFT)) {
-			vm_call_procedure(6);
+			menu_proc(6);
 			input_wait_until_up(INPUT_LEFT);
 		} else if (input_down(INPUT_RIGHT)) {
-			vm_call_procedure(7);
+			menu_proc(7);
 			input_wait_until_up(INPUT_RIGHT);
 		} else {
 			vm_peek();
 			vm_delay(16);
 		}
 	}
+	menu_depth--;
 }
 
 // statement 0x17 n: save point (sysvar32[8] = n); 0x18 expr: jump to save point
@@ -1804,6 +2161,9 @@ static void nonomura_stmt_save_point(void)
 	uint32_t n = le_get32(vm.ip.code, vm.ip.ptr);
 	vm.ip.ptr += 4;
 	mem_set_sysvar32(8, n);
+	recs_snapshot();
+	if (getenv("AI5_LOG_MES"))
+		NOTICE("save point %u", n);
 }
 
 static void nonomura_stmt_jump_save_point(void)
@@ -1882,6 +2242,9 @@ static void nonomura_game_update(void)
 {
 	ax_update();
 	nonomura_update();
+	// memo input over: hide the on-screen keyboard (Android)
+	if (!ime_capturing() && SDL_IsTextInputActive())
+		SDL_StopTextInput();
 }
 
 /*
@@ -1893,7 +2256,6 @@ static void nonomura_game_update(void)
  */
 #define NR_PROC_STACK 8
 static struct vm_pointer proc_stack[NR_PROC_STACK][VM_MAX_PROCEDURES];
-static unsigned proc_sp;
 
 static void stmt_push_procedures(void)
 {
@@ -1927,6 +2289,7 @@ struct game game_nonomura = {
 	.mem_restore = nonomura_mem_restore,
 	.init = nonomura_init,
 	.update = nonomura_game_update,
+	.handle_event = nonomura_handle_event,
 	.draw_text_zen = nonomura_draw_text,
 	.draw_text_han = nonomura_draw_text,
 	.vm = VM_AI5,
@@ -1994,7 +2357,7 @@ struct game game_nonomura = {
 		[19] = nonomura_backlog,
 		[20] = nonomura_strlen,
 		[21] = nonomura_regions,
-		[22] = nonomura_sys22,
+		[22] = nonomura_ime,
 		[23] = nonomura_sys23,
 		[24] = nonomura_screen_records,
 		[25] = nonomura_pic_cache,

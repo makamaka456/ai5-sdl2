@@ -54,6 +54,7 @@ const char *ai5_char_to_unicode(const char *src, int *dst);
 bool ai5_text_looks_sjis(const char *s);
 bool sjis_remap_load_nonokr(const char *path);
 bool sjis_remap_active(void);
+unsigned sjis_remap_from_unicode(unsigned u);
 // Korean text for a known untranslated Shift-JIS line, or NULL
 const char *ai5_text_translate_sjis(const char *s);
 unsigned unicode_to_cp949(unsigned u);

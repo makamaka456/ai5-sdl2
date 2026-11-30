@@ -141,6 +141,23 @@ bool sjis_remap_active(void)
 	return sjis_remap != NULL;
 }
 
+// Hangul syllable -> the Shift-JIS code the patch draws it for (0: none)
+unsigned sjis_remap_from_unicode(unsigned u)
+{
+	static uint16_t *rev = NULL;
+	if (!sjis_remap || u < 0xac00 || u > 0xd7a3)
+		return 0;
+	if (!rev) {
+		rev = xcalloc(0xd7a4 - 0xac00, sizeof(uint16_t));
+		for (unsigned c = 0x8140; c < 0x10000; c++) {
+			unsigned h = sjis_remap[c];
+			if (h >= 0xac00 && h <= 0xd7a3 && !rev[h - 0xac00])
+				rev[h - 0xac00] = c;
+		}
+	}
+	return rev[u - 0xac00];
+}
+
 const char *ai5_char_to_unicode(const char *src, int *dst)
 {
 	if (!text_encoding_is_cp949())
