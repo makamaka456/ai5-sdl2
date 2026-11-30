@@ -1095,6 +1095,26 @@ static void nonomura_wait(struct param_list *params)
 	}
 }
 
+static void load_library(const char *name)
+{
+	struct archive_data *file = asset_mes_load(name);
+	if (!file)
+		VM_ERROR("Failed to load library \"%s\"", name);
+	uint32_t table_size = file->size >= 4 ? 4 + le_get32(file->data, 0) * 4 : 0;
+	if (table_size > file->size)
+		VM_ERROR("Invalid library \"%s\"", name);
+	size_t code_size = file->size - table_size;
+	uint8_t *code = xmalloc(code_size + 1); // never freed (subroutines)
+	memcpy(code, file->data + table_size, code_size);
+	code[code_size] = 0;
+	archive_data_release(file);
+	struct vm_pointer saved_ip = vm.ip;
+	vm.ip.code = code;
+	vm.ip.ptr = 0;
+	game->vm.exec();
+	vm.ip = saved_ip;
+}
+
 // System.function[8]: (0, name, off) load a file, (2/3, name) run a library
 static void nonomura_load(struct param_list *params)
 {
@@ -1105,26 +1125,9 @@ static void nonomura_load(struct param_list *params)
 		vm_load_data_file(name_param(params, 1, 4), param_or(params, 2, 0));
 		break;
 	case 2:
-	case 3: {
-		const char *name = vm_string_param(params, 1);
-		struct archive_data *file = asset_mes_load(name);
-		if (!file)
-			VM_ERROR("Failed to load library \"%s\"", name);
-		uint32_t table_size = file->size >= 4 ? 4 + le_get32(file->data, 0) * 4 : 0;
-		if (table_size > file->size)
-			VM_ERROR("Invalid library \"%s\"", name);
-		size_t code_size = file->size - table_size;
-		uint8_t *code = xmalloc(code_size + 1); // never freed (subroutines)
-		memcpy(code, file->data + table_size, code_size);
-		code[code_size] = 0;
-		archive_data_release(file);
-		struct vm_pointer saved_ip = vm.ip;
-		vm.ip.code = code;
-		vm.ip.ptr = 0;
-		game->vm.exec();
-		vm.ip = saved_ip;
+	case 3:
+		load_library(vm_string_param(params, 1));
 		break;
-	}
 	default:
 		log_unimplemented("System.function", 8, params);
 	}
@@ -2648,6 +2651,9 @@ static void nonomura_mem_init(void)
 
 static void nonomura_init(void)
 {
+	// test: start a scene directly (AI5_REDIRECT_MES): MAIN.MES would load the library
+	if (getenv("NN_TEST_LIB"))
+		load_library("liblary.lib");
 	for (unsigned i = 0; i < NR_SURFACES; i++)
 		alpha_get(i);
 	// the window background is transparent until text is drawn
