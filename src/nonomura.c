@@ -1607,6 +1607,25 @@ static void load_game(unsigned no)
 	vm_flag_on(FLAG_RETURN);
 }
 
+// test: NN_DEBUG_SET="2050-2060:1,2020:1" sets var4 values (after loading the common variables)
+static void debug_set_var4(void)
+{
+	const char *e = getenv("NN_DEBUG_SET");
+	while (e && *e) {
+		unsigned a = strtoul(e, (char**)&e, 10), b = a, v = 0;
+		if (*e == '-')
+			b = strtoul(e + 1, (char**)&e, 10);
+		if (*e == ':')
+			v = strtoul(e + 1, (char**)&e, 10);
+		for (unsigned i = a; i <= b && i < VAR4_BYTES; i++)
+			memory_raw[VAR4_START + i] = v;
+		while (*e && *e != ',')
+			e++;
+		if (*e == ',')
+			e++;
+	}
+}
+
 static void nonomura_savedata(struct param_list *params)
 {
 	unsigned op = param_or(params, 0, 0), no = param_or(params, 1, 0);
@@ -1624,6 +1643,7 @@ static void nonomura_savedata(struct param_list *params)
 		break;
 	case 2:
 		save_read(path, memory_raw, VAR4_START, VAR4_BYTES);
+		debug_set_var4();
 		break;
 	case 3: { // merge: the file keeps the larger of each var4 byte
 		uint8_t *buf = xcalloc(1, FLAG_SIZE);
