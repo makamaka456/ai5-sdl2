@@ -936,6 +936,16 @@ int main(int argc, char *argv[])
 		text_encoding = TEXT_ENCODING_CP949;
 	}
 
+	// Doukyuusei Korean patch (it rewrites AI5WIN.EXE and the archives in place,
+	// no marker file): detect it from the script text as well
+	if (ai5_target_game == GAME_DOUKYUUSEI && !text_encoding_is_cp949()) {
+		const char *names[] = { "START.MES", "MAIN.MES", "DEFMAIN.MES" };
+		if (mes_text_is_cp949(names, ARRAY_SIZE(names))) {
+			NOTICE("Korean patch detected: using Korean mode");
+			text_encoding = TEXT_ENCODING_CP949;
+		}
+	}
+
 	if (ai5_target_game == GAME_YUNO && !yuno_eng) {
 		const char *mes = config.file.mes.name;
 		bool v_arc = mes && (mes[0] == 'v' || mes[0] == 'V');
