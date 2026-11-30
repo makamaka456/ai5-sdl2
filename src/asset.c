@@ -101,7 +101,17 @@ static void cg_cache_init(void);
 
 static struct archive *open_arc(const char *name, unsigned flags)
 {
-	char *path = path_get_icase(name);
+	// Windows-style relative paths in the INI (".\ELFIMAGE\Mes.Arc")
+	char norm[1024];
+	snprintf(norm, sizeof(norm), "%s", name);
+	for (char *p = norm; *p; p++) {
+		if (*p == '\\')
+			*p = '/';
+	}
+	const char *n = norm;
+	while (n[0] == '.' && n[1] == '/')
+		n += 2;
+	char *path = path_get_icase(n);
 	if (!path)
 		return NULL;
 	struct archive *arc = archive_open(path, flags);

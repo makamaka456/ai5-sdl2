@@ -850,6 +850,10 @@ int main(int argc, char *argv[])
 			ini_name = path_get_icase("syuusaku.ini");
 		if (!ini_name)
 			ini_name = path_get_icase("aiwin.ini");
+		// Kakyuusei (no-CD Korean edition): the INI is in ELFIMAGE/, archive
+		// paths in it are relative to the game folder (".\ELFIMAGE\Mes.Arc")
+		if (!ini_name)
+			ini_name = path_get_icase("ELFIMAGE/AI5WIN.INI");
 	}
 	if (!ini_name)
 		usage_error("Couldn't find AI5WIN.INI (not a game directory?)");
