@@ -839,6 +839,7 @@ static void nonomura_pic_cache(struct param_list *params)
  *   12 masked alpha only, 13 alpha 0.
  */
 static uint32_t fill_color = 0;
+static unsigned text_color_cur = 0xffffff;
 
 static void blend_alpha_over(int sx, int sy, int w, int h, unsigned src, int dx, int dy,
 		unsigned dst)
@@ -946,7 +947,8 @@ static void nonomura_graphics(struct param_list *params)
 static void nonomura_set_colors(struct param_list *params)
 {
 	fill_color = param_or(params, 0, 0);
-	gfx_text_set_colors(fill_color, param_or(params, 1, 0));
+	text_color_cur = param_or(params, 1, 0);
+	gfx_text_set_colors(fill_color, text_color_cur);
 }
 
 static void nonomura_set_font_size(struct param_list *params)
@@ -1020,8 +1022,10 @@ static void draw_text_alpha(const char *text)
 	surface_changed(dst);
 }
 
+static void bl_add_text(const char *text);
 static void nonomura_draw_text(const char *text)
 {
+	bl_add_text(text);
 	if (debug_on("NN_DEBUG_TEXT")) {
 		string utf8 = ai5_cstring_to_utf8(text, 0);
 		NOTICE("text dst=%u cur=%u,%u \"%s\"", mem_get_sysvar16(mes_sysvar16_dst_surface),
@@ -1297,6 +1301,8 @@ static void nonomura_voice(struct param_list *params)
 		break;
 	case 4:
 		set_result(audio_is_playing(AUDIO_CH_VOICE0));
+		if (debug_on("NN_DEBUG_VOICE"))
+			NOTICE("voice playing = %u", (unsigned)audio_is_playing(AUDIO_CH_VOICE0));
 		break;
 	case 5:
 		set_result(voice_pending);
@@ -1577,6 +1583,8 @@ static void nonomura_settings(struct param_list *params)
 	const char *key = vm_string_param(params, 2);
 	if (vm_expr_param(params, 0) == 0) {
 		const char *v = config_ini_get(section, key);
+		if (debug_on("NN_DEBUG_CONFIG"))
+			NOTICE("ini get %s.%s = %s", section, key, v ? v : "(null)");
 		mem_set_var16(18, v ? atoi(v) : param_or(params, 3, 0));
 	} else {
 		char buf[16];
@@ -1655,13 +1663,400 @@ static void nonomura_savedata(struct param_list *params)
 	}
 }
 
+/*
+ * [19] backlog (AI5WIN.exe 0x41ea50 / 0x41eaf0): 0 clear, 2 end the entry,
+ * 3 -> var32[18] = count, 4 n -> var32[18] = address of entry n (the auto
+ * mode asks for its length with [20]). The original starts an entry with
+ * the first text drawn while System.flags & 0x10 is set and closes it with
+ * (2); entries are 1 + the Shift-JIS text + NUL. 6 is a no-op in the
+ * original (its viewer is a native window); we show our own, below.
+ */
+#define BL_ENTRIES MEMORY_BACKLOG_NR_ENTRIES
+#define BL_SIZE MEMORY_BACKLOG_DATA_SIZE
+static unsigned bl_count = 0, bl_len = 0;
+static bool bl_open = false;
+
+static uint8_t *bl_entry(unsigned i)
+{
+	return memory.backlog + i * BL_SIZE;
+}
+
+static void bl_add_text(const char *text)
+{
+	// text run from memory (menu entries, the backlog itself) is not logged
+	if (!(mem_get_sysvar16(mes_sysvar16_flags) & 0x10) || vm.ip.code == memory_raw)
+		return;
+	if (!bl_open) {
+		if (bl_count == BL_ENTRIES) {
+			memmove(bl_entry(0), bl_entry(1), (BL_ENTRIES - 1) * BL_SIZE);
+			bl_count--;
+		}
+		memset(bl_entry(bl_count), 0, BL_SIZE);
+		bl_entry(bl_count)[0] = 0x01;
+		bl_len = 0;
+		bl_open = true;
+	}
+	size_t n = strlen(text);
+	if (1 + bl_len + n + 1 > BL_SIZE)
+		n = BL_SIZE - 2 - bl_len;
+	memcpy(bl_entry(bl_count) + 1 + bl_len, text, n);
+	bl_len += n;
+}
+
+/*
+ * Our own modal screens (backlog, settings): drawn into overlay 2 over the
+ * game screen. Text is drawn on a scratch surface and keyed onto it.
+ */
+static unsigned utf8_next(const char **p);
+static unsigned ms_width(const char *utf8)
+{
+	unsigned w = 0;
+	while (*utf8)
+		w += gfx_text_size_char(utf8_next(&utf8));
+	return w;
+}
+
+static void ms_begin(void)
+{
+	SDL_Surface *ov = gfx_get_overlay(2);
+	SDL_CALL(SDL_FillRect, ov, NULL, SDL_MapRGBA(ov->format, 0, 0, 0, 215));
+	gfx_fill(0, 0, 640, 480, FADE_SURFACE, 0);
+	gfx_text_set_colors(0, 0xffffff);
+	gfx_text_set_size(20, 0);
+}
+
+static void ms_rect(int x, int y, int w, int h, int r, int g, int b)
+{
+	SDL_Surface *ov = gfx_get_overlay(2);
+	SDL_Rect rc = { x, y, w, h };
+	SDL_CALL(SDL_FillRect, ov, &rc, SDL_MapRGBA(ov->format, r, g, b, 235));
+}
+
+static void ms_text(int x, int y, const char *utf8)
+{
+	while (*utf8)
+		x += gfx_text_draw_glyph(x, y, FADE_SURFACE, utf8_next(&utf8));
+}
+
+static void ms_flush(void)
+{
+	SDL_Surface *ts = gfx_get_surface(FADE_SURFACE), *ov = gfx_get_overlay(2);
+	SDL_CALL(SDL_SetColorKey, ts, SDL_TRUE, SDL_MapRGB(ts->format, 0, 0, 0));
+	SDL_CALL(SDL_BlitSurface, ts, NULL, ov, NULL);
+	SDL_CALL(SDL_SetColorKey, ts, SDL_FALSE, 0);
+	gfx_overlay_enable(2);
+	gfx_screen_dirty();
+}
+
+static void ms_end(void)
+{
+	gfx_overlay_disable(2);
+	gfx_screen_dirty();
+	gfx_text_set_size(mem_get_sysvar16(mes_sysvar16_font_height), 0);
+	gfx_text_set_colors(fill_color, text_color_cur);
+}
+
+static bool ms_click_in(unsigned cx, unsigned cy, int x, int y, int w, int h)
+{
+	return (int)cx >= x && (int)cx < x + w && (int)cy >= y && (int)cy < y + h;
+}
+
+// backlog viewer ([19](6))
+struct bl_line { const char *start; unsigned len; int entry; };
+#define BL_ROWS 15
+#define BL_LINE_H 26
+#define BL_TOP 44
+
+static unsigned bl_wrap(struct bl_line *lines, unsigned max_lines, char (*texts)[BL_SIZE * 3])
+{
+	unsigned nr = 0;
+	for (unsigned e = 0; e < bl_count && nr + 2 < max_lines; e++) {
+		string utf8 = ai5_cstring_to_utf8((const char*)bl_entry(e) + 1, 0);
+		snprintf(texts[e], BL_SIZE * 3, "%s", utf8);
+		string_free(utf8);
+		const char *p = texts[e];
+		while (*p && nr + 2 < max_lines) {
+			const char *start = p;
+			unsigned w = 0;
+			while (*p) {
+				const char *q = p;
+				unsigned cw = gfx_text_size_char(utf8_next(&q));
+				if (w + cw > 580)
+					break;
+				w += cw;
+				p = q;
+			}
+			if (p == start)
+				utf8_next(&p);
+			lines[nr++] = (struct bl_line) { start, p - start, e };
+		}
+		lines[nr++] = (struct bl_line) { NULL, 0, -1 }; // blank line between entries
+	}
+	return nr;
+}
+
+static void bl_draw(struct bl_line *lines, unsigned nr, int top)
+{
+	ms_begin();
+	ms_rect(0, 0, 640, 36, 40, 40, 70);
+	ms_rect(0, 444, 640, 36, 40, 40, 70);
+	for (int r = 0; r < BL_ROWS; r++) {
+		int i = top + r;
+		if (i < 0 || i >= (int)nr || !lines[i].start)
+			continue;
+		char buf[BL_SIZE * 3];
+		memcpy(buf, lines[i].start, lines[i].len);
+		buf[lines[i].len] = '\0';
+		ms_text(30, BL_TOP + r * BL_LINE_H, buf);
+	}
+	gfx_text_set_size(18, 0);
+	ms_text(250, 8, "▲ 위로");
+	ms_text(70, 454, "▼ 아래로");
+	ms_text(470, 454, "닫기 (오른쪽 클릭)");
+	ms_flush();
+}
+
+static void backlog_view(void)
+{
+	if (!bl_count)
+		return;
+	static struct bl_line lines[BL_ENTRIES * 16];
+	static char texts[BL_ENTRIES][BL_SIZE * 3];
+	gfx_text_set_size(20, 0);
+	unsigned nr = bl_wrap(lines, ARRAY_SIZE(lines), texts);
+	int top = max(0, (int)nr - BL_ROWS), last_top = -1;
+	input_wait_until_up(INPUT_CANCEL);
+	input_wait_until_up(INPUT_ACTIVATE);
+	while (true) {
+		if (top != last_top) {
+			bl_draw(lines, nr, top);
+			last_top = top;
+		}
+		if (input_down(INPUT_CANCEL))
+			break;
+		enum cursor_direction dir = cursor_get_direction();
+		cursor_set_direction(CURSOR_DIR_NONE);
+		int step = 0;
+		if (dir == CURSOR_DIR_UP) step = -3;
+		else if (dir == CURSOR_DIR_DOWN) step = 3;
+		else if (input_down(INPUT_UP)) { step = -1; input_wait_until_up(INPUT_UP); }
+		else if (input_down(INPUT_DOWN)) { step = 1; input_wait_until_up(INPUT_DOWN); }
+		else if (input_down(INPUT_PAGE_UP)) { step = -BL_ROWS; input_wait_until_up(INPUT_PAGE_UP); }
+		else if (input_down(INPUT_PAGE_DOWN)) { step = BL_ROWS; input_wait_until_up(INPUT_PAGE_DOWN); }
+		else if (input_down(INPUT_ACTIVATE)) {
+			unsigned cx, cy;
+			cursor_get_pos(&cx, &cy);
+			input_wait_until_up(INPUT_ACTIVATE);
+			if (cy < 40) step = -BL_ROWS;
+			else if (cy >= 444 && cx < 320) step = BL_ROWS;
+			else if (cy >= 444) break;
+		}
+		if (step > 0 && top >= (int)nr - BL_ROWS && dir == CURSOR_DIR_DOWN)
+			break; // wheel past the end closes it
+		top = max(0, min(max(0, (int)nr - BL_ROWS), top + step));
+		vm_peek();
+		vm_delay(16);
+	}
+	input_wait_until_up(INPUT_CANCEL);
+	ms_end();
+}
+
 static void nonomura_backlog(struct param_list *params)
 {
 	switch (param_or(params, 0, 0)) {
-	case 0: case 1: case 2: break;
-	case 3: set_result(0); break;
+	case 0:
+		bl_count = 0;
+		bl_len = 0;
+		bl_open = false;
+		break;
+	case 1: break;
+	case 2:
+		if (bl_open) {
+			bl_open = false;
+			if (bl_count < BL_ENTRIES)
+				bl_count++;
+		}
+		break;
+	case 3: set_result(bl_count); break;
+	case 4: {
+		unsigned n = param_or(params, 1, 0);
+		set_result(n < bl_count ? (uint32_t)(bl_entry(n) - memory_raw) : 0);
+		break;
+	}
+	case 6: backlog_view(); break;
 	default: log_unimplemented("System.function", 19, params);
 	}
+}
+
+/*
+ * Settings ([28](2); the original opens a native window with setting.gcc).
+ * Values are the INI settings in memory; changes are also written to
+ * CONFIG.TXT ("Section.Key=value") next to the save files and read at start.
+ */
+enum { OPT_STEP, OPT_BOOL };
+static const struct { const char *label, *section, *key; int kind, def; } nn_opts[] = {
+	{ "음악 크기",            "Music",      "Volume",     OPT_STEP, 255 },
+	{ "효과음 크기",          "Effect",     "Volume",     OPT_STEP, 255 },
+	{ "음성 크기",            "Voice",      "Volume",     OPT_STEP, 255 },
+	{ "음성",                 "Voice",      "IsVoice",    OPT_BOOL, 1 },
+	{ "자동 진행",            "MsgMode",    "AutoMes",    OPT_BOOL, 0 },
+	{ "자동 진행 빠르기",     "MsgMode",    "Speed",      OPT_STEP, 128 },
+	{ "읽은 대사 건너뛰기",   "MsgMode",    "OneMes",     OPT_BOOL, 0 },
+	{ "클릭하면 자동 진행 멈춤", "MsgMode", "AutoCancel", OPT_BOOL, 0 },
+	{ "화면 전환 효과",       "DispEffect", "Play",       OPT_BOOL, 1 },
+};
+#define NR_OPTS ARRAY_SIZE(nn_opts)
+
+static int opt_get(unsigned i)
+{
+	const char *v = config_ini_get(nn_opts[i].section, nn_opts[i].key);
+	return v ? atoi(v) : nn_opts[i].def;
+}
+
+static void opt_set(unsigned i, int v)
+{
+	char buf[16];
+	snprintf(buf, sizeof(buf), "%d", v);
+	config_ini_set(nn_opts[i].section, nn_opts[i].key, buf);
+}
+
+static void config_save(void)
+{
+	FILE *f = file_open_utf8(save_path("CONFIG.TXT", 0), "wb");
+	if (!f)
+		return;
+	for (unsigned i = 0; i < NR_OPTS; i++)
+		fprintf(f, "%s.%s=%d\n", nn_opts[i].section, nn_opts[i].key, opt_get(i));
+	fclose(f);
+}
+
+static void config_load(void)
+{
+	static bool done = false;
+	if (done)
+		return;
+	done = true;
+	FILE *f = file_open_utf8(save_path("CONFIG.TXT", 0), "rb");
+	if (!f)
+		return;
+	char line[128];
+	while (fgets(line, sizeof(line), f)) {
+		char *dot = strchr(line, '.'), *eq = strchr(line, '=');
+		if (!dot || !eq || eq < dot)
+			continue;
+		*dot = '\0';
+		*eq = '\0';
+		eq[1 + strcspn(eq + 1, "\r\n")] = '\0';
+		config_ini_set(line, dot + 1, eq + 1);
+		if (debug_on("NN_DEBUG_CONFIG"))
+			NOTICE("config %s.%s=%s", line, dot + 1, eq + 1);
+	}
+	fclose(f);
+}
+
+static void opts_apply(void)
+{
+	apply_volume(AUDIO_CH_BGM, "Music");
+	apply_volume(AUDIO_CH_VOICE0, "Voice");
+	for (unsigned k = 0; k < 3; k++)
+		apply_volume(AUDIO_CH_SE(k), "Effect");
+	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags);
+	const char *play = config_ini_get("DispEffect", "Play");
+	flags = (play && atoi(play) == 1) ? (flags | 0x2000) : (flags & ~0x2000);
+	mem_set_sysvar16(mes_sysvar16_flags, flags);
+}
+
+// 0..255 volumes and the speed are shown as 0..10
+static int opt_step(int v) { return (v * 10 + 127) / 255; }
+
+#define OPT_ROW_H 38
+#define OPT_TOP 46
+static void opt_adjust(unsigned i, int dir)
+{
+	int v = opt_get(i);
+	if (nn_opts[i].kind == OPT_BOOL)
+		v = !v;
+	else
+		v = max(0, min(10, opt_step(v) + dir)) * 255 / 10;
+	opt_set(i, v);
+	opts_apply();
+	config_save();
+}
+
+static void opts_draw(unsigned sel)
+{
+	ms_begin();
+	ms_text(30, 10, "환경 설정");
+	for (unsigned i = 0; i < NR_OPTS; i++) {
+		int y = OPT_TOP + i * OPT_ROW_H;
+		if (i == sel)
+			ms_rect(16, y - 4, 608, OPT_ROW_H - 2, 70, 40, 40);
+		ms_text(30, y, nn_opts[i].label);
+		char buf[16];
+		if (nn_opts[i].kind == OPT_BOOL)
+			snprintf(buf, sizeof(buf), "%s", opt_get(i) ? "켜기" : "끄기");
+		else
+			snprintf(buf, sizeof(buf), "%d", opt_step(opt_get(i)));
+		ms_text(420, y, "◀");
+		ms_text(480 - (int)ms_width(buf) / 2, y, buf);
+		ms_text(560, y, "▶");
+	}
+	ms_rect(480, 436, 140, 36, 40, 40, 70);
+	ms_text(520, 442, "닫기");
+	ms_flush();
+}
+
+static void settings_screen(void)
+{
+	unsigned sel = 0;
+	bool redraw = true;
+	input_wait_until_up(INPUT_CANCEL);
+	input_wait_until_up(INPUT_ACTIVATE);
+	while (true) {
+		if (redraw)
+			opts_draw(sel);
+		redraw = false;
+		if (input_down(INPUT_CANCEL))
+			break;
+		if (input_down(INPUT_UP)) {
+			sel = (sel + NR_OPTS - 1) % NR_OPTS;
+			input_wait_until_up(INPUT_UP);
+			redraw = true;
+		} else if (input_down(INPUT_DOWN)) {
+			sel = (sel + 1) % NR_OPTS;
+			input_wait_until_up(INPUT_DOWN);
+			redraw = true;
+		} else if (input_down(INPUT_LEFT)) {
+			opt_adjust(sel, -1);
+			input_wait_until_up(INPUT_LEFT);
+			redraw = true;
+		} else if (input_down(INPUT_RIGHT)) {
+			opt_adjust(sel, 1);
+			input_wait_until_up(INPUT_RIGHT);
+			redraw = true;
+		} else if (input_down(INPUT_ACTIVATE)) {
+			unsigned cx, cy;
+			cursor_get_pos(&cx, &cy);
+			input_wait_until_up(INPUT_ACTIVATE);
+			if (ms_click_in(cx, cy, 480, 436, 140, 36))
+				break;
+			for (unsigned i = 0; i < NR_OPTS; i++) {
+				int y = OPT_TOP + i * OPT_ROW_H - 4;
+				if (!ms_click_in(cx, cy, 16, y, 608, OPT_ROW_H - 2))
+					continue;
+				sel = i;
+				if (nn_opts[i].kind == OPT_BOOL || ms_click_in(cx, cy, 400, y, 100, OPT_ROW_H))
+					opt_adjust(i, -1);
+				else if (ms_click_in(cx, cy, 520, y, 100, OPT_ROW_H))
+					opt_adjust(i, 1);
+				redraw = true;
+			}
+		}
+		vm_peek();
+		vm_delay(16);
+	}
+	input_wait_until_up(INPUT_CANCEL);
+	ms_end();
 }
 
 static uint8_t mes_skip[MESSKIP_SIZE];
@@ -1741,8 +2136,7 @@ static void nonomura_sys28(struct param_list *params)
 			sys_exit(0);
 		break;
 	case 2:
-		// TODO (N3-3): settings screen
-		log_unimplemented("System.function", 28, params);
+		settings_screen();
 		break;
 	default:
 		log_unimplemented("System.function", 28, params);
@@ -2034,8 +2428,11 @@ static void util_title_menu(void)
 static void nonomura_util(struct param_list *params)
 {
 	switch (param_or(params, 0, 0)) {
-	case 0:
-		// TODO: shake (display offset)
+	case 0: // screen shake: where the screen is shown
+		gfx_display_offset_x = (int32_t)param_or(params, 1, 0);
+		gfx_display_offset_y = (int32_t)param_or(params, 2, 0);
+		gfx_screen_dirty();
+		gfx_update();
 		break;
 	case 1:
 		util_fade_rect(params);
@@ -2219,6 +2616,7 @@ static void nonomura_mem_init(void)
 			set++;
 	}
 
+	config_load();
 	// AI5WIN.exe 0x405770
 	mem_set_sysvar16(23, BACK_SURFACE);
 	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags) | 0x402 | 0x8000;
