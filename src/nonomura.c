@@ -694,6 +694,8 @@ static void nonomura_ax(struct param_list *params)
 {
 	unsigned g = param_or(params, 1, 0), s = param_or(params, 2, 0);
 	unsigned i = (g * 32 + s) % AX_STREAMS;
+	if (debug_on("NN_DEBUG_CG"))
+		NOTICE("ax op %u g=%u s=%u off=%x", (unsigned)vm_expr_param(params, 0), g, s, (unsigned)param_or(params, 3, 0));
 	switch (vm_expr_param(params, 0)) {
 	case 0: {
 		uint32_t off = param_or(params, 3, 0);
@@ -1133,6 +1135,8 @@ static void nonomura_load(struct param_list *params)
 	case 0:
 	case 1:
 		// (0, "", offset, 0, address): the name is at the address (after a load)
+		if (debug_on("NN_DEBUG_CG"))
+			NOTICE("data file \"%s\" -> %x", name_param(params, 1, 4), (unsigned)param_or(params, 2, 0));
 		vm_load_data_file(name_param(params, 1, 4), param_or(params, 2, 0));
 		break;
 	case 2:
@@ -1613,6 +1617,8 @@ static unsigned proc_sp;
 
 static void load_game(unsigned no)
 {
+	if (debug_on("NN_DEBUG_CG"))
+		NOTICE("LOAD GAME %u", no);
 	save_read(save_path("FLAG%02u", no), memory_raw, 0, FLAG_SIZE);
 	nonomura_mem_restore();
 	mem_set_sysvar16(mes_sysvar16_flags, mem_get_sysvar16(mes_sysvar16_flags) | 0x8);
