@@ -54,6 +54,9 @@ public class LauncherActivity extends Activity {
     // chosen automatically from the folder or in the game's [설정].
     static final String[][] GAMES = {
         { "hanahebi",           "꽃과뱀 (花と蛇)",                 "한글패치판·일본어판 자동 감지", "" },
+        // Nonomura Byouin: the Korean patch (NonoKR.dll) is read by the engine
+        // itself, so there is no "-korean" row
+        { "nonomura",           "노노무라 병원 사람들 (野々村病院の人々)", "한글패치판·일본어판 자동 감지", "" },
         { "isaku",              "유작 리뉴얼",                      "", "Isaku98.ini" },
         { "shuusaku",           "취작",                             "", "AIWINK.INI" },
         { "doukyuusei2",        "동급생2",                          "", "AI5J2K.INI" },

@@ -69,7 +69,7 @@ final class AppSettings {
 
     // games whose engine module supports AI5_OPEN_ALL
     static boolean supportsOpenAll(String game) {
-        return game.equals("hanahebi");
+        return game.equals("hanahebi") || game.equals("nonomura");
     }
 
     // value for AI5_BACKGROUND: path + "#" + version so a new picture under
@@ -134,6 +134,15 @@ final class AppSettings {
                 + "menu|취소|left|0.52|1;shift|효과 빨리|left|0.68|0;" + ARROWS },
         // Doukyuusei: Backspace is read by the scripts
         { "doukyuusei", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
+                + "log|지난 대사|left|0.25|1;shift|효과 빨리|left|0.45|0;" + ARROWS },
+        // Nonomura Byouin: scripts read Ctrl (skip), Shift (faster effects),
+        // Space (hide message window), Backspace (backlog); ESC / right click
+        // = system menu (save, load, backlog, settings, title)
+        { "nonomura", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
+                + "hide|창 숨기기|||1;log|대사 기록|||1;shift|효과 빨리|||0;" + ARROWS },
+        // Aishimai: Backspace opens the backlog (PageUp/PageDown scroll it),
+        // Ctrl = skip, ESC / right click = menu
+        { "aishimai", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "log|지난 대사|left|0.25|1;shift|효과 빨리|left|0.45|0;" + ARROWS },
         { "doukyuusei2", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "shift|효과 빨리|left|0.25|0;" + ARROWS },
@@ -392,6 +401,8 @@ final class AppSettings {
         { "shuusaku", "START=MCLICK;Y=SPACE;LEFTSHOULDER=F1;LEFTTRIGGER=NONE;RIGHTTRIGGER=NONE" },
         { "doukyuusei", "Y=NONE;RIGHTTRIGGER=NONE" },
         { "hanahebi", "" },
+        { "nonomura", "" },
+        { "aishimai", "" },
         // YU-NO: B / START = back, X = skip, R1 = faster effects, D-pad = menus
         { "yuno", "Y=NONE;LEFTSHOULDER=NONE;LEFTTRIGGER=NONE;RIGHTTRIGGER=NONE" },
         { "*", "Y=NONE;LEFTSHOULDER=NONE;LEFTTRIGGER=NONE;RIGHTTRIGGER=NONE" },

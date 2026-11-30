@@ -767,6 +767,9 @@ static void load_picture(const char *name, unsigned dst, bool pos, int x, int y)
 	} else {
 		alpha_fill(cg->metrics.x, cg->metrics.y, cg->metrics.w, cg->metrics.h, dst, 255);
 	}
+	if (cg->metrics.x + (int)cg->metrics.w > SW(dst) || cg->metrics.y + (int)cg->metrics.h > SH(dst))
+		WARNING("nonomura: picture \"%s\" (%dx%d at %d,%d) does not fit surface %u (%dx%d)", name,
+				cg->metrics.w, cg->metrics.h, cg->metrics.x, cg->metrics.y, dst, SW(dst), SH(dst));
 	mem_set_sysvar16(mes_sysvar16_cg_x, cg->metrics.x);
 	mem_set_sysvar16(mes_sysvar16_cg_y, cg->metrics.y);
 	mem_set_sysvar16(mes_sysvar16_cg_w, cg->metrics.w);
@@ -1646,6 +1649,24 @@ static void debug_set_var4(void)
 	}
 }
 
+// AI5_OPEN_ALL=1 (launcher setting): every gallery entry is open: BGM 2000-2019,
+// endings 2020-2049, scenes 2050-2059, CG 3000-3119 (not written to the file)
+static bool open_all(void);
+static bool in_gallery_flags(unsigned i)
+{
+	return (i >= 2000 && i < 2060) || (i >= 3000 && i < 3120);
+}
+
+static void open_all_var4(void)
+{
+	if (!open_all())
+		return;
+	for (unsigned i = 0; i < VAR4_BYTES; i++) {
+		if (in_gallery_flags(i))
+			memory_raw[VAR4_START + i] = 1;
+	}
+}
+
 static void nonomura_savedata(struct param_list *params)
 {
 	unsigned op = param_or(params, 0, 0), no = param_or(params, 1, 0);
@@ -1663,13 +1684,17 @@ static void nonomura_savedata(struct param_list *params)
 		break;
 	case 2:
 		save_read(path, memory_raw, VAR4_START, VAR4_BYTES);
+		open_all_var4();
 		debug_set_var4();
 		break;
 	case 3: { // merge: the file keeps the larger of each var4 byte
 		uint8_t *buf = xcalloc(1, FLAG_SIZE);
 		save_read(path, buf, 0, FLAG_SIZE);
-		for (unsigned i = 0; i < VAR4_BYTES; i++)
+		for (unsigned i = 0; i < VAR4_BYTES; i++) {
+			if (open_all() && in_gallery_flags(i))
+				continue; // opened by the launcher setting: keep what the file has
 			buf[VAR4_START + i] = max(buf[VAR4_START + i], memory_raw[VAR4_START + i]);
+		}
 		save_write(path, buf, VAR4_START, VAR4_BYTES, FLAG_SIZE);
 		free(buf);
 		break;
@@ -2413,6 +2438,8 @@ static void util_title_menu(void)
 	alpha_fill(0, 0, SCREEN_W, SCREEN_H, TITLE_SURFACE, 0);
 	for (unsigned i = 0; i < n; i++)
 		title_button(i, items[i], y0, 0);
+	if (getenv("NN_DEBUG_DUMP4"))
+		SDL_SaveBMP(gfx_get_surface(4), getenv("NN_DEBUG_DUMP4"));
 	regions[7].used = regions[7].visible = true;
 	regions[7].x1 = TM_X;
 	regions[7].y1 = y0;
@@ -2721,6 +2748,9 @@ struct game game_nonomura = {
 	.surface_sizes = {
 		[0 ... NR_SURFACES - 1] = { 640, 480 },
 		[7] = { 840, 581 }, // mwaku.gcc: window frame, choice lines, menu buttons
+		[1] = { 656, 1840 }, // animation sheets (opan.gcc 640x1840, g07an.gcc 256x576)
+		[4] = { 640, 648 },  // titile_pt.gcc 408x646: six title buttons x three states
+		[9] = { 656, 480 },  // sl_pt.gcc 656x464: save screen parts
 		[NR_SURFACES ... 19] = { 0, 0 },
 	},
 	.bpp = 24,
