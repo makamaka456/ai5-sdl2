@@ -1,0 +1,5 @@
+exec(open('/tmp/k2run/drive.py').read())
+move(10,10); wait(0.5); shot('t_menu5')
+move(320,100); wait(0.5); shot('t_hover1')
+click(320,100); wait(1); move(320,80); wait(0.5); shot('t_slots')
+x("click 3"); wait(1); shot('t_back')

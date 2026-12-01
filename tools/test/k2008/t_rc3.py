@@ -1,0 +1,7 @@
+exec(open('/tmp/k2run/drive.py').read())
+wait(10)
+for i in range(5): click(320,370); wait(0.6)
+x("click 3"); wait(1)
+move(320,212); wait(0.4); click(320,212); wait(1.5); shot('s1')
+move(500,180); wait(0.3); x("click 1"); wait(0.5)
+shot('s2')
