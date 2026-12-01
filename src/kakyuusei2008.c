@@ -6,10 +6,21 @@
  * (at your option) any later version.
  */
 
+#include <stdlib.h>
 #include <string.h>
+
+#include "nulib.h"
+#include "nulib/little_endian.h"
+#include "ai5/mes.h"
 
 #include "asset.h"
 #include "game.h"
+#include "gfx.h"
+#include "ini.h"
+#include "memory.h"
+#include "vm.h"
+#include "vm_private.h"
+#include "ai5.h"
 
 /*
  * Kakyuusei, 2008 Windows release (AI5WIN.exe built 2008-07-18).
@@ -26,13 +37,108 @@
  */
 struct game game_kakyuusei2008;
 
+void nonomura_set_layout(unsigned var4_size, unsigned heap_off, unsigned args_off);
+void k8_title_menu(struct param_list *params);
+void nonomura_set_save_dir(const char *dir);
+void nonomura_set_ax_surface(unsigned i);
+void nonomura_read_save_file(const char *fmt, unsigned no, uint8_t *buf, size_t size);
+
 static void (*nonomura_init_fn)(void);
+static void (*nonomura_mem_init_fn)(void);
+static void (*nonomura_util_fn)(struct param_list *params);
+static void (*nonomura_savedata_fn)(struct param_list *params);
+
+#define FLAG_SIZE 0x3000
+#define VAR16_OFF 0x2084
+#define VAR32_OFF 0x20ec
+
+/*
+ * System.function[4] (AI5WIN.exe vtable 0x47dff4 +0x1c, 0x4293a0).
+ * (13, slot, "letters"): read save slot FLAG<slot> into a scratch buffer and
+ * copy single variables from it (0x4298d5): "X" -> var16[X - 'A'],
+ * "_X" -> var32[X - 'A']. The title uses "HTE": var16[7] = month*100+day,
+ * var16[19] = hour*100+minute, var16[4] = weekday of the in-game clock.
+ */
+static void kakyuusei2008_savedata(struct param_list *params)
+{
+	if (vm_expr_param(params, 0) != 13) {
+		nonomura_savedata_fn(params);
+		return;
+	}
+	unsigned slot = vm_expr_param(params, 1);
+	const char *s = params->nr_params > 2 && params->params[2].type == MES_PARAM_STRING
+		? params->params[2].str : "";
+	uint8_t *buf = xcalloc(1, FLAG_SIZE);
+	nonomura_read_save_file("FLAG%02u", slot, buf, FLAG_SIZE);
+	for (; *s; s++) {
+		if (*s == '_' && s[1] >= 'A' && s[1] <= 'Z') {
+			s++;
+			mem_set_var32(*s - 'A', le_get32(buf, VAR32_OFF + (*s - 'A') * 4));
+		} else if (*s >= 'A' && *s <= 'Z') {
+			mem_set_var16(*s - 'A', le_get16(buf, VAR16_OFF + (*s - 'A') * 2));
+		} else {
+			break;
+		}
+	}
+	free(buf);
+}
+
+/*
+ * AI5WIN.exe 0x407c70: var4 is 0x2000 bytes like Hana to Hebi, so var16 is at
+ * 0x2084, System.var16 at 0x20b8 (the scripts use up to System.var16[299]),
+ * the heap (sysvar16[0]) at 0x24a0. [DispEffect] IsPlay: 2 turns the screen
+ * effects (flag 0x2000) off, any other value leaves them on.
+ */
+static void kakyuusei2008_mem_init(void)
+{
+	nonomura_set_layout(0x2000, 0x24a0, 0x4000);
+	nonomura_set_save_dir("ELFIMAGE/save");
+	nonomura_set_ax_surface(8);
+	nonomura_mem_init_fn();
+	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags) | 0x2000;
+	const char *play = config_ini_get("DispEffect", "IsPlay");
+	if (play && atoi(play) == 2)
+		flags &= ~0x2000;
+	mem_set_sysvar16(mes_sysvar16_flags, flags);
+}
+
+/*
+ * Work areas (AI5WIN.exe 0x407c70 sets sysvar32[1..7] to separate buffers).
+ * The scripts load the map at ccd_offset: MPC at +0, CCD at +0xfa00, EVE at
+ * +0xfa00+17000; unset (0) they would overwrite the running script.
+ */
+static void (*nonomura_mem_restore_fn)(void);
+
+static void kakyuusei2008_mem_restore(void)
+{
+	nonomura_mem_restore_fn();
+	mem_set_sysvar32(mes_sysvar32_ccd_offset, 0x480000);
+	mem_set_sysvar32(mes_sysvar32_eve_offset, 0x4c0000);
+	mem_set_sysvar32(mes_sysvar32_a6_offset, 0x4e0000);
+}
 
 static void kakyuusei2008_init(void)
 {
 	// sound effects have their own archive (se.arc), unlike Nonomura Byouin
 	asset_effect_is_bgm = false;
 	nonomura_init_fn();
+}
+
+/*
+ * Util dispatch (AI5WIN.exe 0x4144e0). Screens made by the EXE itself are
+ * handled here, the rest goes to the Nonomura Byouin handler for now.
+ */
+static void kakyuusei2008_util(struct param_list *params)
+{
+	switch (vm_expr_param(params, 0)) {
+	case 1000: k8_title_menu(params); break;
+	case 1100:
+		// AI5WIN.exe 0x4162e0 / 0x416540: show surface p2 (640x400) on the
+		// screen with an 8x8 dissolve (simplified)
+		gfx_copy_progressive(0, 0, 640, 400, vm_expr_param(params, 2), 0, 0, 0);
+		break;
+	default: nonomura_util_fn(params); break;
+	}
 }
 
 __attribute__((constructor))
@@ -43,15 +149,25 @@ static void kakyuusei2008_register(void)
 	g->id = GAME_KAKYUUSEI2008;
 	nonomura_init_fn = game_nonomura.init;
 	g->init = kakyuusei2008_init;
+	nonomura_mem_init_fn = game_nonomura.mem_init;
+	g->mem_init = kakyuusei2008_mem_init;
+	nonomura_mem_restore_fn = game_nonomura.mem_restore;
+	g->mem_restore = kakyuusei2008_mem_restore;
+	g->var4_size = 0x2000;
+	g->mem16_size = 0x4000 + VM_MAX_ARGS * 4;
+	nonomura_util_fn = game_nonomura.util[0];
+	nonomura_savedata_fn = game_nonomura.sys[4];
+	g->sys[4] = kakyuusei2008_savedata;
+	for (unsigned i = 0; i < GAME_MAX_UTIL; i++)
+		g->util[i] = kakyuusei2008_util;
 
-	// the animation sheets (*AN.MMO, up to 2016x864 / 640x1800) and the name
-	// entry parts are bigger than Nonomura Byouin's
+	// the animation sheets (*AN.MMO, up to 2016x864 / 640x1800), the title
+	// menu parts (menu.mmo 672x1024) and the name entry parts are bigger
+	// than Nonomura Byouin's
 	for (unsigned i = 0; i < 20; i++) {
-		if (g->surface_sizes[i].w) {
-			if (i == 1 || i == 8 || i == 9) {
-				g->surface_sizes[i].w = 2048;
-				g->surface_sizes[i].h = 1800;
-			}
+		if (g->surface_sizes[i].w && (i == 1 || i == 8 || i == 9)) {
+			g->surface_sizes[i].w = 2048;
+			g->surface_sizes[i].h = 1800;
 		}
 	}
 }

@@ -61,21 +61,43 @@
 #include "vm_private.h"
 
 // mem16 layout (AI5WIN.exe 0x405770; same order as Hana to Hebi, var4 is half)
+// Kakyuusei (2008) runs on this code with var4 twice as big (like Hana to
+// Hebi), so the sizes are variables (nonomura_set_layout); the defaults are
+// Nonomura Byouin's.
 #define MES_NAME_SIZE 0x80
-#define VAR4_SIZE     0x1000
+#define NN_VAR4_SIZE  0x1000
+#define NN_HEAP_OFF   0x1310                     // sysvar16[0] in AI5WIN.exe
+#define NN_ARGS_OFF   0x3000
+#define NN_MEM16_SIZE (NN_ARGS_OFF + VM_MAX_ARGS * 4)
+static unsigned nn_var4_size = NN_VAR4_SIZE;
+static unsigned nn_heap_off = NN_HEAP_OFF;
+static unsigned nn_args_off = NN_ARGS_OFF;
+#define VAR4_SIZE     nn_var4_size
 #define VAR4_OFF      MES_NAME_SIZE              // 0x0080
 #define SV16_PTR_OFF  (VAR4_OFF + VAR4_SIZE)     // 0x1080
 #define VAR16_OFF     (SV16_PTR_OFF + 4)         // 0x1084
 #define SYSVAR16_OFF  (VAR16_OFF + 26 * 2)       // 0x10b8
 #define VAR32_OFF     (SYSVAR16_OFF + 26 * 2)    // 0x10ec
 #define SYSVAR32_OFF  (VAR32_OFF + 26 * 4)       // 0x1154
-#define HEAP_OFF      0x1310                     // sysvar16[0] in AI5WIN.exe
-#define ARGS_OFF      0x3000
-#define MEM16_SIZE    (ARGS_OFF + VM_MAX_ARGS * 4)
+#define HEAP_OFF      nn_heap_off
+#define ARGS_OFF      nn_args_off
 
-_Static_assert(SYSVAR16_OFF == 0x10b8);
-_Static_assert(SYSVAR32_OFF == 0x1154);
-_Static_assert(MEM16_SIZE <= MEMORY_MEM16_MAX_SIZE);
+_Static_assert(NN_MEM16_SIZE <= MEMORY_MEM16_MAX_SIZE);
+
+// source surface of the .ax draw entries (Nonomura 1, Kakyuusei 2008 8)
+static unsigned nn_ax_surface = 1;
+
+void nonomura_set_ax_surface(unsigned i)
+{
+	nn_ax_surface = i;
+}
+
+void nonomura_set_layout(unsigned var4_size, unsigned heap_off, unsigned args_off)
+{
+	nn_var4_size = var4_size;
+	nn_heap_off = heap_off;
+	nn_args_off = args_off;
+}
 
 #define SCREEN_W 640
 #define SCREEN_H 480
@@ -580,6 +602,15 @@ static void ax_draw(unsigned i, uint32_t idx)
 	}
 	// Nonomura: the pictures come from surface 1 (seen: type 0 from a
 	// 640x1840 strip, type 1 masked sprites, types 3/4 8x8 markers)
+	// Kakyuusei (2008), AI5WIN.exe 0x411330: types 0 and 1 are both masked
+	// copies from surface 8
+	if (nn_ax_surface != 1) {
+		if (type > 1)
+			return;
+		copy_from(nn_ax_surface, sx, sy, w, h, dx, dy, true, 0x00ff00);
+		gfx_dirty(0, dx, dy, w, h);
+		return;
+	}
 	switch (type) {
 	case 0: copy_from(1, sx, sy, w, h, dx, dy, false, 0); break;
 	case 1: copy_from(1, sx, sy, w, h, dx, dy, true, 0x00ff00); break;
@@ -1346,28 +1377,36 @@ static void nonomura_voice(struct param_list *params)
  * var4[4002] == 1, set while saving by LIBLARY sub 9) redraws the screen from
  * the records (sub 29) and jumps to the save point with statement 0x18.
  */
-#define FLAG_SIZE    0x2000
+#define FLAG_SIZE    (VAR4_SIZE * 2) // 0x2000 (Nonomura)
 #define VAR4_START   0x80
-#define VAR4_BYTES   0x1000
-#define SAVE16_START 0x1180 // sysvar16[100]
-#define SAVE8_START  0x1310 // heap
+#define VAR4_BYTES   VAR4_SIZE
+#define SAVE16_START (SYSVAR16_OFF + 200) // sysvar16[100] (0x1180)
+#define SAVE8_START  HEAP_OFF             // heap (0x1310)
 #define REC_BYTES    34
 #define FILE_RECS    30
 #define RECS_FILE    0x400
 #define MESSKIP_SIZE 2142
 
+// the game's own save folder (Kakyuusei 2008: ELFIMAGE/save)
+static const char *nn_orig_save_dir = "SAVEDAT";
+
+void nonomura_set_save_dir(const char *dir)
+{
+	nn_orig_save_dir = dir;
+}
+
 static const char *save_path(const char *fmt, unsigned no)
 {
 	static char dir[1024] = "";
 	static char path[1100];
-	char *orig_dir = path_get_icase("SAVEDAT");
+	char *orig_dir = path_get_icase(nn_orig_save_dir);
 	if (!dir[0]) {
 		if (savedata_dir()) {
 			snprintf(dir, sizeof(dir), "%s", savedata_dir());
 		} else {
-			if (!orig_dir && mkdir_p("SAVEDAT"))
-				WARNING("nonomura: cannot create SAVEDAT");
-			snprintf(dir, sizeof(dir), "%s", orig_dir ? orig_dir : "SAVEDAT");
+			if (!orig_dir && mkdir_p(nn_orig_save_dir))
+				WARNING("nonomura: cannot create %s", nn_orig_save_dir);
+			snprintf(dir, sizeof(dir), "%s", orig_dir ? orig_dir : nn_orig_save_dir);
 		}
 	}
 	char name[64];
@@ -1410,6 +1449,12 @@ static void save_read(const char *path, uint8_t *buf, uint32_t off, size_t size)
 	if (!fseek(f, off, SEEK_SET) && fread(buf + off, 1, size, f) != size)
 		WARNING("nonomura: short save file %s", path);
 	fclose(f);
+}
+
+// for the games built on this file: read a whole save file (missing: zeros)
+void nonomura_read_save_file(const char *fmt, unsigned no, uint8_t *buf, size_t size)
+{
+	save_read(save_path(fmt, no), buf, 0, size);
 }
 
 // write buf[off..off+size] into a save file of `file_size` bytes
@@ -1623,7 +1668,7 @@ static void load_game(unsigned no)
 	if (debug_on("NN_DEBUG_CG"))
 		NOTICE("LOAD GAME %u", no);
 	save_read(save_path("FLAG%02u", no), memory_raw, 0, FLAG_SIZE);
-	nonomura_mem_restore();
+	game->mem_restore();
 	mem_set_sysvar16(mes_sysvar16_flags, mem_get_sysvar16(mes_sysvar16_flags) | 0x8);
 	proc_sp = 0;
 	vm_load_mes(mem_mes_name());
@@ -2542,7 +2587,8 @@ static void nonomura_stmt_util(void)
 	game->vm.read_params(&params);
 	if (unlikely(params.nr_params < 1))
 		VM_ERROR("Util without parameters");
-	nonomura_util(&params);
+	// through the game table: Kakyuusei (2008) replaces it
+	game->util[0](&params);
 }
 
 static void nonomura_defmenu(void)
@@ -2670,7 +2716,7 @@ static void nonomura_mem_init(void)
 	mem_set_sysvar16(mes_sysvar16_text_start_y, 0);
 	mem_set_sysvar16(mes_sysvar16_text_end_x, 640);
 	mem_set_sysvar16(mes_sysvar16_text_end_y, 480);
-	nonomura_mem_restore();
+	game->mem_restore();
 
 	// debugging: NN_DEBUG_SET="4016:1,4008:1" sets var4 values at start
 	const char *set = getenv("NN_DEBUG_SET");
@@ -2754,8 +2800,8 @@ struct game game_nonomura = {
 		[NR_SURFACES ... 19] = { 0, 0 },
 	},
 	.bpp = 24,
-	.var4_size = VAR4_SIZE,
-	.mem16_size = MEM16_SIZE,
+	.var4_size = NN_VAR4_SIZE,
+	.mem16_size = NN_MEM16_SIZE,
 	.mem_init = nonomura_mem_init,
 	.mem_restore = nonomura_mem_restore,
 	.init = nonomura_init,

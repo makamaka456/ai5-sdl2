@@ -54,6 +54,7 @@ sources = [
   'src/hanahebi.c',
   'src/nonomura.c',
   'src/kakyuusei2008.c',
+  'src/kakyuusei2008_title.c',
   'src/isaku/isaku.c',
   'src/isaku/item_window.c',
   'src/kakyuusei.c',
