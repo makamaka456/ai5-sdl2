@@ -50,6 +50,7 @@ static unsigned num_arg(struct param_list *params, unsigned i)
 
 static void run_sprites_and_redraw(void)
 {
+	map_debug_teleport();
 	map_exec_sprites();
 	map_load_tiles();
 	map_place_sprites();
@@ -70,6 +71,7 @@ void k8_util_map(struct param_list *params)
 		le_put32(memory.map_data, 36, 20);
 		le_put32(memory.map_data, 40, 12);
 		map_load_tilemap();
+		map_debug_teleport_arm();
 		break;
 	case 1: map_spawn_sprite(num_arg(params, 2), num_arg(params, 3), num_arg(params, 4)); break;
 	case 2: map_load_tiles(); break;

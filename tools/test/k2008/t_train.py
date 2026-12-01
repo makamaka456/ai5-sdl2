@@ -1,0 +1,11 @@
+exec(open('/tmp/k2run/drive.py').read())
+wait(9)
+click(320,150); wait(1); click(320,320); wait(5)
+for i in range(3): click(320,370); wait(1)
+click(320,112); wait(3)
+for i in range(3): click(320,370); wait(1.5)
+click(320,235); wait(3)
+click(320,370); wait(1.5); click(320,370); wait(8)
+x('keydown Up'); wait(0.4); x('keyup Up'); wait(6); shot('t0')
+for i in range(12):
+    click(320,350); wait(2.5); shot('t%d'%(i+1))

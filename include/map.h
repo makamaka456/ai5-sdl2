@@ -89,5 +89,7 @@ void map_get_pathing(void);
 void map_skip_pathing(unsigned sp_no);
 void map_set_location_mode(enum map_location_mode mode);
 void map_get_location(void);
+void map_debug_teleport(void);
+void map_debug_teleport_arm(void);
 
 #endif // AI5_SDL2_MAP_H

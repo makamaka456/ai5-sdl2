@@ -1331,6 +1331,43 @@ static struct ccd_sprite *get_player(void)
 	return NULL;
 }
 
+// debugging: K8_TELEPORT="x,y;x,y;..." puts the player at the n-th tile list entry
+// after the n-th map load (armed by map_debug_teleport_arm)
+static int teleport_idx = -1;
+static bool teleport_pending;
+
+void map_debug_teleport_arm(void)
+{
+	if (getenv("K8_TELEPORT")) {
+		// a map loaded twice before the first step counts once
+		if (!teleport_pending)
+			teleport_idx++;
+		teleport_pending = true;
+	}
+}
+
+void map_debug_teleport(void)
+{
+	const char *t = getenv("K8_TELEPORT");
+	if (!t || !teleport_pending)
+		return;
+	for (int i = 0; i < teleport_idx && t; i++) {
+		t = strchr(t, ';');
+		if (t)
+			t++;
+	}
+	struct ccd_sprite *sp = get_player();
+	int x, y;
+	if (!sp || !t || sscanf(t, "%d,%d", &x, &y) != 2) {
+		teleport_pending = false;
+		return;
+	}
+	teleport_pending = false;
+	sp->x = x;
+	sp->y = y;
+	sprite_pos_history_push(sp);
+}
+
 static uint16_t get_sprite_location(struct ccd_sprite *sp)
 {
 	// Kakyuusei (2008): machi.eve is loaded at ccd_offset + 0xfa00 + 17000
@@ -1368,6 +1405,10 @@ static uint16_t get_location(void)
 	}
 
 	uint16_t loc = get_sprite_location(sp);
+	if (map_k2008 && getenv("K8_DEBUG_LOC"))
+		NOTICE("loc: player tile (%d,%d) %ux%u dir %u -> %u mode %d", (int)sp->x, (int)sp->y,
+				(unsigned)sp->w, (unsigned)sp->h, (unsigned)(sp->frame >> FRAME_BITS),
+				(unsigned)loc, (int)map.location_mode);
 	if (map.location_mode == MAP_LOCATION_MODE_ONESHOT) {
 		map.get_location_enabled = false;
 	} else if (map.location_mode == MAP_LOCATION_MODE_NO_REPEAT) {
