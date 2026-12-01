@@ -1,6 +1,6 @@
 # elf 게임 안드로이드 런처 — 작업 규칙
 
-> **새 방(세션)이면 먼저 `docs/handoff-hanahebi-ko.md`(인계·노하우·앞으로 할 일)를 읽는다.** 쉐이더(.slangp) 작업은 `docs/handoff-shader-ko.md`.  노노무라 포팅은 `docs/handoff-nonomura-ko.md`. 작업 공간 준비·원본 비교 시험·릴리즈는 스킬 `elf-setup`·`hanahebi-verify`·`launcher-release`(`.claude/skills/`), 시험 스크립트는 `tools/test/`.
+> **새 방(세션)이면 먼저 `docs/handoff-hanahebi-ko.md`(인계·노하우·앞으로 할 일)를 읽는다.** 쉐이더(.slangp) 작업은 `docs/handoff-shader-ko.md`.  노노무라 포팅은 `docs/handoff-nonomura-ko.md`(2026-12-01 현재 N1~N5-1 끝, 맨 아래 "현재 상태 요약" 먼저). 작업 공간 준비·원본 비교 시험·릴리즈는 스킬 `elf-setup`·`hanahebi-verify`·`launcher-release`(`.claude/skills/`), 시험 스크립트는 `tools/test/`.
 
 ## 목표
 - 기존 한글패치 지원 게임 + 꽃과뱀(花と蛇, 2005, AI5WIN) 같은 새 elf 게임을 고를 수 있는 안드로이드 런처 APK를 직접 빌드한다.
@@ -277,3 +277,14 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./build/ai5 <게임폴더>
 - **YU-NO 음성판**: AI5WIN_VOICE.exe(11KB)가 madCHook으로 oggjack.dll을 넣어 CreateFileA를 가로챔 → 이름에 voice와 .ogg … 대본은 se_play("VOICE_A\\NNNN.wav") (VOICE_A/B/C, 3만여 개), 파일은 .ogg. 우리 엔진은 asset_fs_load가 .wav 없으면 .ogg로 읽음(원래 영문판용). 엔진 환경 변수 `AI5_EXE`(런처가 고른 실행 파일)가 YU-NO에서 _VOICE가 없으면 VOICE_* 재생 안 함(`yuno_voice_off`, classics.c). strace로 확인: 음성판 VOICE_A/6879.ogg 등 150회, 일반판 0회
 - **런처**: 목록 길게 누르기 메뉴 삭제, [설정] 맨 위 "게임 폴더 변경"·"게임 실행 파일 변경"(`g.<게임>.exe`, YU-NO 기본 AI5WIN_VOICE.exe). 언어 자동이면 실행 파일로 판 결정(마커 INI 이름으로 시작하면 한글판, AI5ENG*=영문)
 - 쉐이더(.slangp): **방식 1(librashader, .slangp 파일 직접 고르기, arm64만) 확정, orca에서 진행** → 인계 문서 `docs/handoff-shader-ko.md`. KairoDos(`makamaka456/KairoDos`, 하위 shared=MrJackSpade/Kairo)가 참고 구현
+
+## 2026-11-30 ~ 12-01 작업 (이 방) — 다음 사람이 꼭 읽을 것
+**릴리즈**: v1.2(노노무라 등록·애자매 지난 대사 버튼) → v1.3(동급생1 한글판 자동 감지) → **v1.3.5**(패드 키맵핑에 "마우스 오른쪽 클릭"·"런처 설정 열기(⚙)" 동작). 모두 폰 확인 전(사용자가 동급생1 한글판은 다른 폰에서 정상 확인).
+- **노노무라 병원 사람들**: `src/nonomura.c`. N1(원본 분석)~N3(선택지·저장/불러오기·백로그·환경 설정·감상 모드)·N4(대본 121개 자동 시험 오류 0, 엔딩 5종 도달, 사진 ~1400장 점검)·N5-1(런처 등록) 끝. 자세한 건 `docs/handoff-nonomura-ko.md`. **미해결**: 저장→불러오기 약 200회 중 1회 "다른 인물 눈 조각이 덧그려짐"(원인 미확정, `NN_DEBUG_CG=1` 로그 스위치 있음 — 폰에서 보이면 사진 받아 재현·확정), 화면 흔들기 눈 확인 못 함, 엔딩 4·5·6·7·9를 번호대로 가는 시험 못 함, 원본(Wine) 비교 못 함.
+- **노노무라 화면 크기 버그(큰 발견)**: 서피스가 전부 640×480이라 큰 그림이 잘림 → `.surface_sizes` 1번 656×2048, 4번 640×648, 9번 656×480. 엔진 경고 `does not fit surface`.
+- **동급생1 한글패치판**(릴리즈 `Doukyusei`): 표시 파일이 없어(EXE·MES·DATA·BG를 덮어씀, 원본은 `_krmod_bak`) 대본 글자 통계로 한글판 자동 감지(`main.c`). 이름 입력은 한글 자모판. `VOICE.ARC` 없음 경고는 정상(음성은 BSIDE/LSIDE/SSIDE.ARC).
+- **하급생 — 이름 계획(사용자 결정, 기억할 것)**: 지금 런처의 `kakyuusei`(엔진이 지원하는 옛 판)는 **다음 릴리즈에서 표시 이름을 "하급생 (1998)"**로 바꾸고(ID 그대로), 2008 윈도우판 한글패치(릴리즈 `하급생`의 `kakyuusei.zip`, 사용자가 곧 최신판으로 다시 올림)는 **새 ID로 "하급생 (2008)"**, 나중에 포팅. 2008판은 일반 AI5WIN 묶음 암호·`START.MES`/`LIBLARY.LIB` 신형 대본·`.MMO` 그림 1727개(처음 보는 형식)라 새 게임 지원 규모(Opus 5.5 · high, 먼저 1~2시간 조사로 규모 판단). 이미 넣은 것: `ELFIMAGE/AI5WIN.INI` 찾기·윈도우식 경로·libai5 일반 암호 우선(`kakyuusei` 판단) — 1998판에 영향 없게 2008 ID 분리 때 정리.
+- **런처 키맵핑 구조**(`AppSettings.java`): 패드 동작 목록은 게임 가상 버튼 표에서 자동 생성(`padActions`). 엔진에서 ESC와 오른쪽 클릭(`RMOUSE`)은 같은 입력(`INPUT_CANCEL`). ⚙(런처 설정)는 자바 기능이라 엔진 `AI5_CONTROLLER`에 `GEAR`를 넘기면 "없음"이 되고, `GameActivity.dispatchKeyEvent`가 패드 키를 가로채 `showSettings()`를 연다(트리거가 축으로만 오는 패드는 못 쓸 수 있음).
+- **작업 방식 교훈**: 사용자가 "작은 수정은 3자리 버전(1.3.5)"으로 하자고 함. 모델 추천을 단계마다 말하라는 요구(Opus high는 분석·원인 확정, Sonnet medium은 반복·등록, Haiku는 단순 자동 시험)를 계속 지킬 것. 재현 안 되는 버그는 추측으로 안 고침(사용자도 동의).
+- **도구**(`tools/test/`): `nonomura-walk.py`(공략 경로), `nonomura-saveload.py`(저장/불러오기 비교), `nonomura-scan.py`(사진 검사), `game-keys.sh`(대본이 읽는 키 조사). 스킬 `game-port-qa` 부록 A·B, `ai5-new-game` 부록, `launcher-release`(gh api)에 방법·주의 정리.
+- **환경 주의**: Wine은 이 작업 공간에서 시작부터 죽음(`free(): invalid pointer`). 게임 프로세스·Xvfb 정리(`pkill -9 -f build/ai5`, 재시작 때 Xvfb 소실). 게임 zip은 풀고 바로 삭제(디스크 몇 GB). 비공개 저장소 파일은 `gh api repos/makamaka456/elf-games-private/releases/assets/<id>`로 받는다(GitHub MCP는 없어짐).
