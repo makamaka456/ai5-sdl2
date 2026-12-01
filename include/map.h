@@ -63,6 +63,9 @@ enum map_diagonal {
 };
 
 extern enum map_version map_version;
+extern bool map_k2008;
+void map_load_dat_2008(const char *name, unsigned which);
+void map_load_pal_2008(const char *name, unsigned which);
 
 void map_load_bitmap(const char *name, unsigned col, unsigned row, unsigned which);
 void map_load_palette(const char *name, unsigned which);

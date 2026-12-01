@@ -56,6 +56,8 @@
 #define NO_LOCATION 0xffff
 
 enum map_version map_version = MAP_VERSION_OLD;
+// Kakyuusei (2008): old tile / sprite formats, but 640-wide 8-bit sheets (DAT / PAL files)
+bool map_k2008 = false;
 
 // static map tile data
 struct map_tile {
@@ -136,7 +138,7 @@ static struct {
 	// Tile graphics (bitmaps). There are separate bitmaps for
 	// map and sprite tiles.
 	uint8_t bmp_map[1280 * 960];
-	uint8_t bmp_cha[640 * 96 * 2];
+	uint8_t bmp_cha[640 * 400];
 	SDL_Color pal_map[256];
 	SDL_Color pal_cha[256];
 } map = {0};
@@ -153,7 +155,7 @@ static void copy_to_bmp(uint8_t *bmp, unsigned bmp_size, unsigned off, struct ar
 	memcpy(bmp + off, file->data, size);
 }
 #define copy_to_bmp_map(off, file) copy_to_bmp(map.bmp_map, 0x12c000, off, file)
-#define copy_to_bmp_cha(off, file) copy_to_bmp(map.bmp_cha, 0x1e000, off, file)
+#define copy_to_bmp_cha(off, file) copy_to_bmp(map.bmp_cha, sizeof(map.bmp_cha), off, file)
 
 void map_load_bitmap(const char *name, unsigned col, unsigned row, unsigned which)
 {
@@ -169,6 +171,49 @@ void map_load_bitmap(const char *name, unsigned col, unsigned row, unsigned whic
 	case 1:  copy_to_bmp_cha(0xf000 + row * 640 + col, file); break;
 	case 3:  copy_to_bmp_cha(0, file); break;
 	default: copy_to_bmp_cha(0x7800 + col, file); break;
+	}
+}
+
+/*
+ * Kakyuusei (2008), Util(6,25,name,which) (AI5WIN.exe 0x415820 / 0x420cc0):
+ * the DAT file (640 pixels wide, 8-bit, rows bottom to top) is copied into
+ * the map sheet (which 0) or into the sprite sheet at the row of `which`:
+ * 3 = row 0, 4.. = row 256 (0x28000), 2 = row 336, 1 = row 368.
+ */
+void map_load_dat_2008(const char *name, unsigned which)
+{
+	struct archive_data *file = asset_data_load(name);
+	if (!file) {
+		WARNING("Failed to load map bitmap: \"%s\"", name);
+		return;
+	}
+	switch (which) {
+	case 0: copy_to_bmp(map.bmp_map, sizeof(map.bmp_map), 0, file); break;
+	case 1: copy_to_bmp_cha(0x39800, file); break;
+	case 2: copy_to_bmp_cha(0x34800, file); break;
+	case 3: copy_to_bmp_cha(0, file); break;
+	default: copy_to_bmp_cha(0x28000, file); break;
+	}
+}
+
+/*
+ * Util(6,24,name,which) (0x420d00): 256 x BGR palette; which 0 = colors
+ * 0..187, which 1 = colors 188..235 of the one palette shared by map and
+ * sprite tiles.
+ */
+void map_load_pal_2008(const char *name, unsigned which)
+{
+	struct archive_data *file = asset_data_load(name);
+	if (!file) {
+		WARNING("Failed to load map palette: \"%s\"", name);
+		return;
+	}
+	unsigned first = which == 0 ? 0 : which == 1 ? 0xbc : 256;
+	unsigned n = which == 0 ? 0xbc : which == 1 ? 0x30 : 0;
+	for (unsigned i = first; i < first + n && (i + 1) * 3 <= file->size; i++) {
+		SDL_Color c = { file->data[i * 3 + 2], file->data[i * 3 + 1], file->data[i * 3], 255 };
+		map.pal_map[i] = c;
+		map.pal_cha[i] = c;
 	}
 }
 
@@ -230,8 +275,12 @@ void map_load_tilemap(void)
 	//      only writes to it immediately before calling Map.load_tilemap.
 	//      So we just load it into a private struct.
 	update_map_data();
+	if (getenv("K8_DEBUG_MAP"))
+		NOTICE("map_load_tilemap: screen %u,%u %ux%u cam %u,%u", map.screen.tx, map.screen.ty,
+				map.screen.tw, map.screen.th, map.cam_off_tx, map.cam_off_ty);
 
-	uint32_t mpx_off = mem_get_sysvar32(mes_sysvar32_mpx_offset);
+	// Kakyuusei (2008): the scripts load MPC at ccd_offset and CCD at ccd_offset + 0xfa00
+	uint32_t mpx_off = mem_get_sysvar32(map_k2008 ? mes_sysvar32_ccd_offset : mes_sysvar32_mpx_offset);
 	map.cols = le_get16(memory.file_data, mpx_off);
 	map.rows = le_get16(memory.file_data, mpx_off + 2);
 	map.location_mode = MAP_LOCATION_DISABLED;
@@ -340,24 +389,26 @@ static void blit_tile_masked(SDL_Surface *dst, int x, int y, uint8_t *bmp, SDL_C
 
 static void draw_tile(struct tile *tile, int x, int y)
 {
+	const unsigned mw = map_k2008 ? 640 : 1280, mh = map_k2008 ? 400 : 960;
+	const unsigned cw = 640, ch = map_k2008 ? 400 : 192;
 	SDL_Surface *dst = gfx_get_surface(0);
 	if (SDL_MUSTLOCK(dst))
 		SDL_CALL(SDL_LockSurface, dst);
 
 	if (tile->bg != NO_TILE) {
-		blit_tile(dst, x, y, map.bmp_map, map.pal_map, tile->bg, 1280, 960);
+		blit_tile(dst, x, y, map.bmp_map, map.pal_map, tile->bg, mw, mh);
 	}
 	if (tile->sp != NO_TILE) {
-		blit_tile_masked(dst, x, y, map.bmp_cha, map.pal_cha, tile->sp, 640, 192);
+		blit_tile_masked(dst, x, y, map.bmp_cha, map.pal_cha, tile->sp, cw, ch);
 		if (tile->sp2 != NO_TILE) {
-			blit_tile_masked(dst, x, y, map.bmp_cha, map.pal_cha, tile->sp2, 640, 192);
+			blit_tile_masked(dst, x, y, map.bmp_cha, map.pal_cha, tile->sp2, cw, ch);
 		}
 	}
 	if (tile->fg != NO_TILE) {
 		if (tile->fg_cha) {
-			blit_tile_masked(dst, x, y, map.bmp_cha, map.pal_cha, tile->fg, 640, 192);
+			blit_tile_masked(dst, x, y, map.bmp_cha, map.pal_cha, tile->fg, cw, ch);
 		} else {
-			blit_tile_masked(dst, x, y, map.bmp_map, map.pal_map, tile->fg, 1280, 960);
+			blit_tile_masked(dst, x, y, map.bmp_map, map.pal_map, tile->fg, mw, mh);
 		}
 	}
 
@@ -431,9 +482,14 @@ static void draw_tile_kakyuusei(struct tile *tile, int x, int y)
 
 void map_draw_tiles(void)
 {
+	if (getenv("K8_DEBUG_MAP")) {
+		struct tile *t = &map.tiles[0][0];
+		NOTICE("map_draw_tiles: screen %ux%u tile(0,0) bg=%u fg=%u sp=%u pal[1]=%u,%u,%u", map.screen.tw,
+				map.screen.th, t->bg, t->fg, t->sp, map.pal_map[1].r, map.pal_map[1].g, map.pal_map[1].b);
+	}
 	for (unsigned row = 0; row < map.screen.th; row++) {
 		for (unsigned col = 0; col < map.screen.tw; col++) {
-			if (map_version == MAP_VERSION_OLD)
+			if (map_version == MAP_VERSION_OLD && !map_k2008)
 				draw_tile_kakyuusei(&map.tiles[row][col], col * 16, row * 16);
 			else
 				draw_tile(&map.tiles[row][col], col * 16, row * 16);
@@ -458,7 +514,7 @@ void map_draw_tiles(void)
 
 static uint8_t *get_ccd(void)
 {
-	return memory.file_data + mem_get_sysvar32(mes_sysvar32_ccd_offset);
+	return memory.file_data + mem_get_sysvar32(mes_sysvar32_ccd_offset) + (map_k2008 ? 0xfa00 : 0);
 }
 
 static bool check_sprite_no(unsigned no)
@@ -1277,8 +1333,12 @@ static struct ccd_sprite *get_player(void)
 
 static uint16_t get_sprite_location(struct ccd_sprite *sp)
 {
-	uint8_t *eve = memory.file_data + mem_get_sysvar32(mes_sysvar32_eve_offset);
-	for (; le_get16(eve, 0) != 0xffff; eve += 12) {
+	// Kakyuusei (2008): machi.eve is loaded at ccd_offset + 0xfa00 + 17000
+	uint8_t *eve = memory.file_data + (map_k2008
+			? mem_get_sysvar32(mes_sysvar32_ccd_offset) + 0xfa00 + 17000
+			: mem_get_sysvar32(mes_sysvar32_eve_offset));
+	uint8_t *eve_end = memory.file_data + MEMORY_FILE_DATA_SIZE - 12;
+	for (; eve < eve_end && le_get16(eve, 0) != 0xffff; eve += 12) {
 		uint16_t x_left = le_get16(eve, 2);
 		uint16_t y_top = le_get16(eve, 4);
 		uint16_t x_right = le_get16(eve, 6);

@@ -40,6 +40,7 @@ struct game game_kakyuusei2008;
 void nonomura_set_layout(unsigned var4_size, unsigned heap_off, unsigned args_off);
 void k8_title_menu(struct param_list *params);
 void k8_util_mesw(struct param_list *params);
+void k8_util_map(struct param_list *params);
 void k8_mesw_update(void);
 void nonomura_set_save_dir(const char *dir);
 void nonomura_set_ax_surface(unsigned i);
@@ -126,6 +127,7 @@ static void kakyuusei2008_mem_restore(void)
 	mem_set_sysvar32(mes_sysvar32_ccd_offset, 0x480000);
 	mem_set_sysvar32(mes_sysvar32_eve_offset, 0x4c0000);
 	mem_set_sysvar32(mes_sysvar32_a6_offset, 0x4e0000);
+	mem_set_sysvar32(mes_sysvar32_map_data, offsetof(struct memory, map_data));
 }
 
 static void kakyuusei2008_init(void)
@@ -143,6 +145,7 @@ static void kakyuusei2008_util(struct param_list *params)
 {
 	switch (vm_expr_param(params, 0)) {
 	case 1: k8_util_mesw(params); break;
+	case 6: k8_util_map(params); break;
 	case 1000: k8_title_menu(params); break;
 	case 1100:
 		// AI5WIN.exe 0x4162e0 / 0x416540: show surface p2 (640x400) on the
