@@ -22,7 +22,10 @@
 #include "gfx_private.h"
 #include "ini.h"
 #include "input.h"
+#include "cursor.h"
+#include "encoding.h"
 #include "memory.h"
+#include "menu.h"
 #include "vm.h"
 #include "vm_private.h"
 
@@ -52,9 +55,21 @@
  */
 
 #define OVERLAY 1
+#define CH_ROW 22
+#define CH_W 440
 #define TEXT_SURFACE 7
 
 void nonomura_alpha_clear(unsigned i, int x, int y, int w, int h);
+// helpers exported by nonomura.c
+void nonomura_backlog_view(void);
+void nonomura_settings_screen(void);
+void nonomura_ms_begin(bool dim);
+void nonomura_ms_rect(int x, int y, int w, int h, int r, int g, int b);
+void nonomura_ms_text(int x, int y, const char *utf8);
+unsigned nonomura_ms_width(const char *utf8);
+void nonomura_ms_flush(void);
+void nonomura_ms_end(void);
+
 void nonomura_overlay_blend(SDL_Surface *ov, unsigned src, int sx, int sy, int w, int h,
 		int dx, int dy);
 
@@ -259,6 +274,61 @@ static void set_face(const char *name)
 }
 
 /*
+ * Right click during a message. The original opens its own menu (CPopUpMenu,
+ * the native menu bar of the window); ours is a small list: hide the window,
+ * backlog, settings, close.
+ */
+static void system_menu(void)
+{
+	static const char *items[] = { "대사창 숨기기", "지난 대사", "환경 설정", "닫기" };
+	char txt[4][256];
+	for (unsigned i = 0; i < 4; i++)
+		snprintf(txt[i], sizeof(txt[i]), "%s", items[i]);
+	const int n = 4, w = 220, h = n * CH_ROW + 16, y0 = (400 - h) / 2, x0 = (640 - w) / 2;
+	int hover = -1, shown = -2, pick = -1;
+	input_wait_until_up(INPUT_CANCEL);
+	while (pick < 0) {
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		int hv = -1;
+		if ((int)cx >= x0 && (int)cx < x0 + w && (int)cy >= y0 + 8 && (int)cy < y0 + 8 + n * CH_ROW)
+			hv = (cy - y0 - 8) / CH_ROW;
+		if (hv >= 0)
+			hover = hv;
+		if (hover != shown) {
+			nonomura_ms_begin(false);
+			nonomura_ms_rect(x0, y0, w, h, 16, 24, 56);
+			nonomura_ms_rect(x0, y0, w, 2, 80, 190, 255);
+			nonomura_ms_rect(x0, y0 + h - 2, w, 2, 80, 190, 255);
+			if (hover >= 0)
+				nonomura_ms_rect(x0 + 6, y0 + 8 + hover * CH_ROW, w - 12, CH_ROW, 60, 110, 190);
+			for (int i = 0; i < n; i++)
+				nonomura_ms_text(x0 + 20, y0 + 9 + i * CH_ROW, txt[i]);
+			nonomura_ms_flush();
+			shown = hover;
+		}
+		if (input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			if (hv >= 0)
+				pick = hv;
+			else
+				pick = 3;
+		} else if (input_down(INPUT_CANCEL)) {
+			pick = 3;
+		}
+		vm_peek();
+		vm_delay(16);
+	}
+	input_wait_until_up(INPUT_CANCEL);
+	nonomura_ms_end();
+	switch (pick) {
+	case 0: mw.hidden = true; break;
+	case 1: nonomura_backlog_view(); break;
+	case 2: nonomura_settings_screen(); break;
+	}
+}
+
+/*
  * End of a message (0x4342d0 mode 0): wait for a click, Enter or Ctrl (skip),
  * or the auto mode delay ([Msg] IsAutoMes). Right click hides the window
  * until the next click.
@@ -287,8 +357,13 @@ static void wait_message(void)
 		}
 		if (input_down(INPUT_CANCEL)) {
 			input_wait_until_up(INPUT_CANCEL);
-			mw.hidden = !mw.hidden;
-			mw.dirty = true;
+			if (mw.hidden) {
+				mw.hidden = false;
+				mw.dirty = true;
+			} else {
+				system_menu();
+				mw.dirty = true;
+			}
 		}
 		if (automes && !mw.hidden && SDL_GetTicks() - t0 > 2500)
 			break;
@@ -316,6 +391,82 @@ static void new_page(void)
 	mw.dirty = true;
 }
 
+/*
+ * Util(1,21,0) with menu entries (defmenu): the choice list. The original
+ * list (CMesWnd's select object, IMesWndSelect) was not identified; this
+ * shows the entries as text rows over the picture (up to 17 entries in the
+ * scripts), highlights the one under the cursor and returns its number + 1
+ * in var16[18] (sub 40 of LIBLARY).
+ */
+
+static void choice_draw(unsigned n, char (*txt)[256], int hover)
+{
+	int h = n * CH_ROW + 16, y0 = (400 - h) / 2, x0 = (640 - CH_W) / 2;
+	nonomura_ms_begin(false);
+	nonomura_ms_rect(x0, y0, CH_W, h, 16, 24, 56);
+	nonomura_ms_rect(x0, y0, CH_W, 2, 80, 190, 255);
+	nonomura_ms_rect(x0, y0 + h - 2, CH_W, 2, 80, 190, 255);
+	if (hover >= 0)
+		nonomura_ms_rect(x0 + 6, y0 + 8 + hover * CH_ROW, CH_W - 12, CH_ROW, 60, 110, 190);
+	for (unsigned i = 0; i < n; i++)
+		nonomura_ms_text(x0 + 16, y0 + 9 + i * CH_ROW, txt[i]);
+	nonomura_ms_flush();
+}
+
+static void choose(void)
+{
+	unsigned n = menu_count_entries();
+	char txt[17][256];
+	if (n > 17)
+		n = 17;
+	for (unsigned i = 0; i < n; i++) {
+		char *raw = mem_get_cstring(memory.menu_entry_addresses[i] + 1);
+		string u = ai5_cstring_to_utf8(raw ? raw : "", 0);
+		snprintf(txt[i], sizeof(txt[i]), "%s", u);
+		string_free(u);
+	}
+	if (getenv("K8_DEBUG_MES"))
+		NOTICE("choice list: %u entries, first \"%s\"", n, n ? txt[0] : "");
+	int h = n * CH_ROW + 16, y0 = (400 - h) / 2, x0 = (640 - CH_W) / 2;
+	int hover = -1, shown = -2;
+	input_wait_until_up(INPUT_ACTIVATE);
+	while (true) {
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		int hv = -1;
+		if ((int)cx >= x0 && (int)cx < x0 + CH_W && (int)cy >= y0 + 8
+				&& (int)cy < y0 + 8 + (int)n * CH_ROW)
+			hv = (cy - y0 - 8) / CH_ROW;
+		if (hv >= 0)
+			hover = hv;
+		if (input_down(INPUT_UP) || input_down(INPUT_DOWN)) {
+			bool up = input_down(INPUT_UP);
+			input_wait_until_up(up ? INPUT_UP : INPUT_DOWN);
+			if (up)
+				hover = hover <= 0 ? n - 1 : hover - 1;
+			else
+				hover = hover < 0 || hover >= (int)n - 1 ? 0 : hover + 1;
+			cursor_set_pos(x0 + CH_W / 2, y0 + 8 + hover * CH_ROW + CH_ROW / 2);
+		}
+		if (hover != shown) {
+			choice_draw(n, txt, hover);
+			shown = hover;
+		}
+		if (input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			if (hv >= 0) {
+				hover = hv;
+				break;
+			}
+		}
+		vm_peek();
+		vm_delay(16);
+	}
+	nonomura_ms_end();
+	mem_set_var16(18, memory.menu_entry_numbers[hover] + 1);
+	menu_reset();
+}
+
 static const char *str_param(struct param_list *params, unsigned i)
 {
 	if (i < params->nr_params && params->params[i].type == MES_PARAM_STRING)
@@ -341,8 +492,21 @@ void k8_util_mesw(struct param_list *params)
 	case 4: mw.tm = on; break;
 	case 5: mw.low = on; break;
 	case 12: set_face(str_param(params, 2)); break;
-	case 20:
 	case 21:
+		if (vm_expr_param(params, 2) != 0 && params->nr_params > 2) {
+			// confirm the choice made (sub 40): the number stays
+			mem_set_var16(18, vm_expr_param(params, 2));
+			break;
+		}
+		if (menu_count_entries()) {
+			mw.window = true;
+			mw.dirty = true;
+			k8_mesw_update();
+			choose();
+			break;
+		}
+		/* fall through: no list, a plain wait */
+	case 20:
 	case 22:
 	case 23:
 		// the wait (CMesWnd's select loop, init 0x434a50) shows window B

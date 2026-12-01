@@ -43,6 +43,7 @@ void k8_util_mesw(struct param_list *params);
 void k8_mesw_update(void);
 void nonomura_set_save_dir(const char *dir);
 void nonomura_set_ax_surface(unsigned i);
+void nonomura_use_kakyuusei2008_options(void);
 void nonomura_read_save_file(const char *fmt, unsigned no, uint8_t *buf, size_t size);
 
 static void (*nonomura_init_fn)(void);
@@ -103,6 +104,7 @@ static void kakyuusei2008_mem_init(void)
 	nonomura_set_layout(0x2000, 0x24a0, 0x4000);
 	nonomura_set_save_dir("ELFIMAGE/save");
 	nonomura_set_ax_surface(8);
+	nonomura_use_kakyuusei2008_options();
 	nonomura_mem_init_fn();
 	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags) | 0x2000;
 	const char *play = config_ini_get("DispEffect", "IsPlay");

@@ -69,6 +69,7 @@
 #define NN_HEAP_OFF   0x1310                     // sysvar16[0] in AI5WIN.exe
 #define NN_ARGS_OFF   0x3000
 #define NN_MEM16_SIZE (NN_ARGS_OFF + VM_MAX_ARGS * 4)
+static int nn_vol_max = 255; // value of the INI volumes at full volume
 static unsigned nn_var4_size = NN_VAR4_SIZE;
 static unsigned nn_heap_off = NN_HEAP_OFF;
 static unsigned nn_args_off = NN_ARGS_OFF;
@@ -1266,13 +1267,13 @@ static bool setting_enabled(const char *section, const char *key)
 static void apply_volume(enum audio_channel ch, const char *section)
 {
 	const char *v = config_ini_get(section, "Volume");
-	int n = v ? atoi(v) : 255;
-	if (n >= 255)
+	int n = v ? atoi(v) : nn_vol_max;
+	if (n >= nn_vol_max)
 		audio_set_volume(ch, AUDIO_VOLUME_MAX);
 	else if (n <= 0)
 		audio_set_volume(ch, AUDIO_VOLUME_MIN);
 	else
-		audio_set_volume(ch, (int)(2000.f * log10f(n / 255.f)));
+		audio_set_volume(ch, (int)(2000.f * log10f((float)n / nn_vol_max)));
 }
 
 static void nonomura_bgm(struct param_list *params)
@@ -1885,6 +1886,24 @@ static bool ms_click_in(unsigned cx, unsigned cy, int x, int y, int w, int h)
 	return (int)cx >= x && (int)cx < x + w && (int)cy >= y && (int)cy < y + h;
 }
 
+// for the games built on this file: the backlog viewer and the settings screen
+void nonomura_settings_screen(void);
+
+// for the games built on this file: the modal screen helpers (dim = darken the game)
+void nonomura_ms_begin(bool dim)
+{
+	ms_begin();
+	if (!dim) {
+		SDL_Surface *ov = gfx_get_overlay(2);
+		SDL_CALL(SDL_FillRect, ov, NULL, SDL_MapRGBA(ov->format, 0, 0, 0, 0));
+	}
+}
+void nonomura_ms_rect(int x, int y, int w, int h, int r, int g, int b) { ms_rect(x, y, w, h, r, g, b); }
+void nonomura_ms_text(int x, int y, const char *utf8) { ms_text(x, y, utf8); }
+unsigned nonomura_ms_width(const char *utf8) { return ms_width(utf8); }
+void nonomura_ms_flush(void) { ms_flush(); }
+void nonomura_ms_end(void) { ms_end(); }
+
 // backlog viewer ([19](6))
 struct bl_line { const char *start; unsigned len; int entry; };
 #define BL_ROWS 15
@@ -1985,6 +2004,8 @@ static void backlog_view(void)
 	ms_end();
 }
 
+void nonomura_backlog_view(void) { backlog_view(); }
+
 static void nonomura_backlog(struct param_list *params)
 {
 	switch (param_or(params, 0, 0)) {
@@ -2018,7 +2039,8 @@ static void nonomura_backlog(struct param_list *params)
  * CONFIG.TXT ("Section.Key=value") next to the save files and read at start.
  */
 enum { OPT_STEP, OPT_BOOL };
-static const struct { const char *label, *section, *key; int kind, def; } nn_opts[] = {
+struct nn_opt { const char *label, *section, *key; int kind, def; };
+static const struct nn_opt nn_opts_nonomura[] = {
 	{ "음악 크기",            "Music",      "Volume",     OPT_STEP, 255 },
 	{ "효과음 크기",          "Effect",     "Volume",     OPT_STEP, 255 },
 	{ "음성 크기",            "Voice",      "Volume",     OPT_STEP, 255 },
@@ -2029,7 +2051,26 @@ static const struct { const char *label, *section, *key; int kind, def; } nn_opt
 	{ "클릭하면 자동 진행 멈춤", "MsgMode", "AutoCancel", OPT_BOOL, 0 },
 	{ "화면 전환 효과",       "DispEffect", "Play",       OPT_BOOL, 1 },
 };
-#define NR_OPTS ARRAY_SIZE(nn_opts)
+// Kakyuusei (2008): volumes are 0..10 in AI5WIN.INI, the message settings are in [Msg]
+static const struct nn_opt nn_opts_k2008[] = {
+	{ "음악 크기",            "Music",      "Volume",       OPT_STEP, 10 },
+	{ "효과음 크기",          "Effect",     "Volume",       OPT_STEP, 10 },
+	{ "음성 크기",            "Voice",      "Volume",       OPT_STEP, 10 },
+	{ "음성",                 "Voice",      "IsVoice",      OPT_BOOL, 1 },
+	{ "자동 진행",            "Msg",        "IsAutoMes",    OPT_BOOL, 0 },
+	{ "자동 진행 빠르기",     "Msg",        "AutoMesSpeed", OPT_STEP, 5 },
+	{ "읽은 대사 건너뛰기",   "Msg",        "IsOneMes",     OPT_BOOL, 0 },
+};
+static const struct nn_opt *nn_opts = nn_opts_nonomura;
+static unsigned nn_nr_opts = ARRAY_SIZE(nn_opts_nonomura);
+#define NR_OPTS nn_nr_opts
+
+void nonomura_use_kakyuusei2008_options(void)
+{
+	nn_opts = nn_opts_k2008;
+	nn_nr_opts = ARRAY_SIZE(nn_opts_k2008);
+	nn_vol_max = 10;
+}
 
 static int opt_get(unsigned i)
 {
@@ -2085,13 +2126,15 @@ static void opts_apply(void)
 	for (unsigned k = 0; k < 3; k++)
 		apply_volume(AUDIO_CH_SE(k), "Effect");
 	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags);
-	const char *play = config_ini_get("DispEffect", "Play");
-	flags = (play && atoi(play) == 1) ? (flags | 0x2000) : (flags & ~0x2000);
+	if (nn_vol_max == 255) {
+		const char *play = config_ini_get("DispEffect", "Play");
+		flags = (play && atoi(play) == 1) ? (flags | 0x2000) : (flags & ~0x2000);
+	}
 	mem_set_sysvar16(mes_sysvar16_flags, flags);
 }
 
 // 0..255 volumes and the speed are shown as 0..10
-static int opt_step(int v) { return (v * 10 + 127) / 255; }
+static int opt_step(int v) { return (v * 10 + nn_vol_max / 2) / nn_vol_max; }
 
 #define OPT_ROW_H 38
 #define OPT_TOP 46
@@ -2101,7 +2144,7 @@ static void opt_adjust(unsigned i, int dir)
 	if (nn_opts[i].kind == OPT_BOOL)
 		v = !v;
 	else
-		v = max(0, min(10, opt_step(v) + dir)) * 255 / 10;
+		v = max(0, min(10, opt_step(v) + dir)) * nn_vol_max / 10;
 	opt_set(i, v);
 	opts_apply();
 	config_save();
@@ -2182,6 +2225,8 @@ static void settings_screen(void)
 	input_wait_until_up(INPUT_CANCEL);
 	ms_end();
 }
+
+void nonomura_settings_screen(void) { settings_screen(); }
 
 static uint8_t mes_skip[MESSKIP_SIZE];
 
