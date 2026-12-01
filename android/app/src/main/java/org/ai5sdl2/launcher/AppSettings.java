@@ -359,6 +359,7 @@ final class AppSettings {
         { "ENTER", "결정 (Enter)" }, { "ESCAPE", "메뉴 / 취소 (ESC)" },
         { "CTRL", "넘기기 (누르는 동안 Ctrl)" }, { "SPACE", "대사창 숨기기 (Space)" },
         { "BACKSPACE", "지난 대사 (Backspace)" }, { "SHIFT", "화면 효과 빨리 (Shift)" },
+        { "GEAR", "런처 설정 열기 (⚙)" },
         { "UP", "위" }, { "DOWN", "아래" }, { "LEFT", "왼쪽" }, { "RIGHT", "오른쪽" },
         { "NONE", "없음" },
     };
@@ -378,6 +379,8 @@ final class AppSettings {
     static String[][] padActions(String game) {
         ArrayList<String[]> out = new ArrayList<>();
         out.add(new String[] { "LMOUSE", "마우스 왼쪽 클릭" });
+        out.add(new String[] { "RMOUSE", "마우스 오른쪽 클릭" });
+        out.add(new String[] { "GEAR", "런처 설정 열기 (⚙)" });
         for (String[] b : gameButtons(game)) {
             String act = label(BUTTON_PAD_ACTION, b[0]);
             if (act.equals(b[0]))
@@ -428,6 +431,41 @@ final class AppSettings {
         // per game only: the old launcher-wide value used ESC for every menu
         String v = prefs(c).getString(gk(game, "pad." + PAD_BUTTONS[i][0]), null);
         return v != null ? v : padDefault(game, i);
+    }
+
+    // Android key code of a gamepad button -> its engine name (PAD_BUTTONS), or null
+    static String padButtonOfKeyCode(int code) {
+        switch (code) {
+        case android.view.KeyEvent.KEYCODE_BUTTON_A: return "A";
+        case android.view.KeyEvent.KEYCODE_BUTTON_B: return "B";
+        case android.view.KeyEvent.KEYCODE_BUTTON_X: return "X";
+        case android.view.KeyEvent.KEYCODE_BUTTON_Y: return "Y";
+        case android.view.KeyEvent.KEYCODE_BUTTON_L1: return "LEFTSHOULDER";
+        case android.view.KeyEvent.KEYCODE_BUTTON_R1: return "RIGHTSHOULDER";
+        case android.view.KeyEvent.KEYCODE_BUTTON_L2: return "LEFTTRIGGER";
+        case android.view.KeyEvent.KEYCODE_BUTTON_R2: return "RIGHTTRIGGER";
+        case android.view.KeyEvent.KEYCODE_BUTTON_SELECT: return "BACK";
+        case android.view.KeyEvent.KEYCODE_BUTTON_START: return "START";
+        case android.view.KeyEvent.KEYCODE_BUTTON_THUMBL: return "LEFTSTICK";
+        case android.view.KeyEvent.KEYCODE_BUTTON_THUMBR: return "RIGHTSTICK";
+        case android.view.KeyEvent.KEYCODE_DPAD_UP: return "UP";
+        case android.view.KeyEvent.KEYCODE_DPAD_DOWN: return "DOWN";
+        case android.view.KeyEvent.KEYCODE_DPAD_LEFT: return "LEFT";
+        case android.view.KeyEvent.KEYCODE_DPAD_RIGHT: return "RIGHT";
+        default: return null;
+        }
+    }
+
+    // true if this gamepad key is mapped to "open the launcher settings (⚙)"
+    static boolean padKeyIsGear(Context c, String game, int keyCode) {
+        String name = padButtonOfKeyCode(keyCode);
+        if (name == null)
+            return false;
+        for (int i = 0; i < PAD_BUTTONS.length; i++) {
+            if (PAD_BUTTONS[i][0].equals(name))
+                return padValue(c, game, i).equals("GEAR");
+        }
+        return false;
     }
 
     static String stickValue(Context c, String game, boolean left) {

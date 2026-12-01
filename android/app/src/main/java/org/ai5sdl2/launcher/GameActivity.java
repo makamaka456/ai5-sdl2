@@ -267,6 +267,15 @@ public class GameActivity extends SDLActivity {
                 onBackPressed();
             return true;
         }
+        // a gamepad button mapped to "런처 설정 열기 (⚙)" opens the settings
+        // like the on-screen ⚙ button (the engine knows no such action)
+        if ((event.getSource() & (android.view.InputDevice.SOURCE_GAMEPAD
+                | android.view.InputDevice.SOURCE_JOYSTICK)) != 0
+                && AppSettings.padKeyIsGear(this, gameId(), event.getKeyCode())) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+                runOnUiThread(this::showSettings);
+            return true;
+        }
         return super.dispatchKeyEvent(event);
     }
 
