@@ -39,5 +39,5 @@
 - Ghidra 디컴파일은 작업 공간이 새로 시작되면 사라진다: `analyzeHeadless /tmp/kg/proj K08 -import AI5WIN.exe -postScript DecompileAll.java 출력.c`(약 15분, 비공개 저장소 `notes/ghidra/DecompileAll.java`), 개별 함수는 `tools/test/k2008/Dec2.java`(`-process AI5WIN.exe -noanalysis`), 클래스 가상함수표는 `rtti.py`. 원본 주소 메모는 analysis 문서에 있음.
 - 시험 도구(스크린샷·마우스 구동): `tools/test/k2008/` (`run.sh`+`drive.py`+`t_*.py`; Xvfb :5, `xdotool`, 게임 창 crop 640x480+320+240). **작업자 재시작 때 Xvfb가 사라지므로 `run.sh`가 다시 띄움.** `sleep`이 막혀 있어 python `time.sleep` 사용. 불러오기 시험은 `SAVE05=1`(배포 저장 FLAG05를 시험 저장 폴더에 복사).
 - 첫 선택지까지 가는 길: 타이틀 → 이어서 → 6번 칸(배포 저장) → 방 메뉴 "방에서 복도로 나가자" → 복도 메뉴 "기숙사에서 밖으로 나간다" → 거리 지도.
-- 원본(Wine) 비교는 이 작업 공간에서 불가 → 모양을 추정한 곳(선택지 목록, 시스템 메뉴, 설정 화면)은 사용자 PC 원본 화면과 비교 필요(문서에 "추정"으로 표시).
+- **원본(Wine) 비교는 가능함** (2026-12-01 정정: 전에 "불가"라고 적은 것은 틀림. 환경 변수를 비우지 않아 죽던 것). `tools/test/k2008/wine_orig.sh`로 원본 AI5WIN.exe를 띄워 화면을 캡처해 우리 화면과 나란히 비교한다(핵심: env -i, PulseAudio null, explorer /desktop). 모양을 추정한 곳(선택지 목록, 시스템 메뉴, 설정 화면, 건물 안 지도)은 이 방법으로 비교해 맞춘다.
 - 사용자 폰 실기 검수는 아직 한 번도 안 함(전부 PC·가상 화면). 런처 등록 전에 가상 버튼·패드 기본값 설계 필요(`game-keys.sh`로 대본이 읽는 키 조사).
