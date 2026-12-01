@@ -66,6 +66,7 @@ add_library(ai5 STATIC
 	${LIBAI5}/src/cg/gpx.c
 	${LIBAI5}/src/cg/g16_24_32.c
 	${LIBAI5}/src/cg/gcc.c
+	${LIBAI5}/src/cg/mmo.c
 	${LIBAI5}/src/cg/png.c
 	${LIBAI5}/src/game.c
 	${LIBAI5}/src/lzss.c
@@ -110,6 +111,7 @@ add_library(main SHARED
 	${ENGINE}/gfx.c
 	${ENGINE}/hanahebi.c
 	${ENGINE}/nonomura.c
+	${ENGINE}/kakyuusei2008.c
 	${ENGINE}/ini.c
 	${ENGINE}/input.c
 	${ENGINE}/isaku/isaku.c
