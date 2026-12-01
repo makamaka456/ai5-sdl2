@@ -39,11 +39,20 @@ struct game game_kakyuusei2008;
 
 void nonomura_set_layout(unsigned var4_size, unsigned heap_off, unsigned args_off);
 void k8_title_menu(struct param_list *params);
+void k8_util_mesw(struct param_list *params);
+void k8_mesw_update(void);
 void nonomura_set_save_dir(const char *dir);
 void nonomura_set_ax_surface(unsigned i);
 void nonomura_read_save_file(const char *fmt, unsigned no, uint8_t *buf, size_t size);
 
 static void (*nonomura_init_fn)(void);
+static void (*nonomura_update_fn)(void);
+
+static void kakyuusei2008_update(void)
+{
+	nonomura_update_fn();
+	k8_mesw_update();
+}
 static void (*nonomura_mem_init_fn)(void);
 static void (*nonomura_util_fn)(struct param_list *params);
 static void (*nonomura_savedata_fn)(struct param_list *params);
@@ -131,6 +140,7 @@ static void kakyuusei2008_init(void)
 static void kakyuusei2008_util(struct param_list *params)
 {
 	switch (vm_expr_param(params, 0)) {
+	case 1: k8_util_mesw(params); break;
 	case 1000: k8_title_menu(params); break;
 	case 1100:
 		// AI5WIN.exe 0x4162e0 / 0x416540: show surface p2 (640x400) on the
@@ -149,6 +159,8 @@ static void kakyuusei2008_register(void)
 	g->id = GAME_KAKYUUSEI2008;
 	nonomura_init_fn = game_nonomura.init;
 	g->init = kakyuusei2008_init;
+	nonomura_update_fn = game_nonomura.update;
+	g->update = kakyuusei2008_update;
 	nonomura_mem_init_fn = game_nonomura.mem_init;
 	g->mem_init = kakyuusei2008_mem_init;
 	nonomura_mem_restore_fn = game_nonomura.mem_restore;

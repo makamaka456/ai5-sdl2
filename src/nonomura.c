@@ -329,6 +329,20 @@ static void overlay_blend(SDL_Surface *ov, unsigned src, int sx, int sy, int w, 
 	SDL_UnlockSurface(s);
 }
 
+// for the games built on this file: clear a rectangle of a surface's alpha
+void nonomura_alpha_clear(unsigned i, int x, int y, int w, int h)
+{
+	alpha_fill(x, y, w, h, i, 0);
+	gfx_dirty(i, x, y, w, h);
+}
+
+// for the games built on this file: blend a surface (with its alpha) over an overlay
+void nonomura_overlay_blend(SDL_Surface *ov, unsigned src, int sx, int sy, int w, int h,
+		int dx, int dy)
+{
+	overlay_blend(ov, src, sx, sy, w, h, dx, dy);
+}
+
 static bool rect_and(int ax1, int ay1, int ax2, int ay2, int *x1, int *y1, int *x2, int *y2)
 {
 	*x1 = max(*x1, ax1);

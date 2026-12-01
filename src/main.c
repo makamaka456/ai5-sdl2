@@ -622,10 +622,22 @@ static bool mes_text_is_cp949(const char **names, unsigned nr_names)
 {
 	if (!config.file.mes.name)
 		return false;
-	char *path = path_get_icase(config.file.mes.name);
+	// Windows-style relative path in the INI (".\ELFIMAGE\Mes.Arc")
+	char norm[1024];
+	snprintf(norm, sizeof(norm), "%s", config.file.mes.name);
+	for (char *p = norm; *p; p++) {
+		if (*p == '\\')
+			*p = '/';
+	}
+	const char *n = norm;
+	while (n[0] == '.' && n[1] == '/')
+		n += 2;
+	char *path = path_get_icase(n);
 	if (!path)
 		return false;
-	struct archive *arc = archive_open(path, 0);
+	// Kakyuusei (2008) stores its scripts uncompressed (INI MesType=0)
+	unsigned flags = ai5_target_game == GAME_KAKYUUSEI2008 ? ARCHIVE_RAW : 0;
+	struct archive *arc = archive_open(path, flags);
 	free(path);
 	if (!arc)
 		return false;
@@ -943,6 +955,15 @@ int main(int argc, char *argv[])
 	// no marker file): detect it from the script text as well
 	if (ai5_target_game == GAME_DOUKYUUSEI && !text_encoding_is_cp949()) {
 		const char *names[] = { "START.MES", "MAIN.MES", "DEFMAIN.MES" };
+		if (mes_text_is_cp949(names, ARRAY_SIZE(names))) {
+			NOTICE("Korean patch detected: using Korean mode");
+			text_encoding = TEXT_ENCODING_CP949;
+		}
+	}
+
+	// Kakyuusei (2008) Korean patch: script text in CP949, no marker file
+	if (ai5_target_game == GAME_KAKYUUSEI2008 && !text_encoding_is_cp949()) {
+		const char *names[] = { "SCENE_A01.MES", "01M.MES", "A_TALK.MES" };
 		if (mes_text_is_cp949(names, ARRAY_SIZE(names))) {
 			NOTICE("Korean patch detected: using Korean mode");
 			text_encoding = TEXT_ENCODING_CP949;
