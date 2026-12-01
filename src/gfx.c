@@ -543,6 +543,20 @@ void gfx_update(void)
 					gfx.display, &screen->damaged);
 		}
 	}
+	if (getenv("K8_DEBUG_DISPLAY")) {
+		unsigned nz = 0;
+		for (int y = 0; y < 400; y++) {
+			uint8_t *q = (uint8_t *)gfx.display->pixels + y * gfx.display->pitch;
+			for (int x = 0; x < 640; x++)
+				nz += q[x * 4] || q[x * 4 + 1] || q[x * 4 + 2];
+		}
+		static unsigned last = 12345;
+		if (nz / 5000 != last) {
+			last = nz / 5000;
+			NOTICE("display: %u non-black pixels, hidden=%d screen=%d damaged=%d,%d %dx%d", nz, gfx.hidden,
+					gfx.screen, screen->damaged.x, screen->damaged.y, screen->damaged.w, screen->damaged.h);
+		}
+	}
 	if (screen->scaled) {
 		SDL_Rect src = screen->src;
 		SDL_Rect dst = screen->dst;

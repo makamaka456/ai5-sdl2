@@ -1454,6 +1454,8 @@ void vm_stmt_defsub(void)
 	uint32_t i = game->vm.eval();
 	if (unlikely(i >= VM_MAX_SUBS))
 		VM_ERROR("Invalid subroutine number: %u", i);
+	if (getenv("AI5_LOG_SUB"))
+		NOTICE("defsub %u (script %s)", i, mem_mes_name());
 	vm_subs[i] = vm.ip;
 	vm_subs[i].ptr += 4;
 	vm.ip.ptr = vm_read_dword();

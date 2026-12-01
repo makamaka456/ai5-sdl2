@@ -496,6 +496,25 @@ void map_draw_tiles(void)
 		}
 	}
 
+	if (getenv("K8_DEBUG_MAP")) {
+		SDL_Surface *d = gfx_get_surface(0);
+		unsigned nz = 0;
+		for (int y = 0; y < 400; y++) {
+			uint8_t *p = (uint8_t *)d->pixels + y * d->pitch;
+			for (int x = 0; x < 640; x++)
+				nz += p[x * 4] || p[x * 4 + 1] || p[x * 4 + 2];
+		}
+		NOTICE("map_draw_tiles: non-black pixels on surface 0: %u flags=0x%x", nz,
+				(unsigned)mem_get_sysvar16(mes_sysvar16_flags));
+	}
+	if (getenv("K8_DUMP_MAP")) {
+		static unsigned n, saved;
+		if (n++ % 6 == 0 && saved < 60) {
+			char name[128];
+			snprintf(name, sizeof(name), "%s/dump%03u.bmp", getenv("K8_DUMP_MAP"), saved++);
+			SDL_SaveBMP(gfx_get_surface(0), name);
+		}
+	}
 	gfx_whole_surface_dirty(0);
 
 	// XXX: If shift is held down, we double the frame rate.
