@@ -69,6 +69,8 @@ void k8_config_screen(void);
 void nonomura_options_commit(void);
 unsigned nonomura_voice_serial(void);
 unsigned nonomura_backlog_last_chars(void);
+unsigned nonomura_backlog_count(void);
+char *nonomura_backlog_entry_utf8(unsigned i);
 void nonomura_goto_title(char *mes);
 void nonomura_ms_begin(bool dim);
 void nonomura_ms_rect(int x, int y, int w, int h, int r, int g, int b);
@@ -394,6 +396,133 @@ static void system_menu(void)
 	}
 }
 
+
+/*
+ * Replay mode (the original's "previous message" mode, window B button row,
+ * AREA 143: 0x100 back, 0x101 voice, 0x102 forward): the scene turns grey
+ * and the window shows one earlier message at a time. Left/Up/wheel up or the
+ * back button = the message before, the forward button = the next one (past
+ * the newest: back to the game), right click = leave. The voice button is
+ * not implemented (the backlog does not keep the voices).
+ */
+static SDL_Surface *grey_screen(void)
+{
+	SDL_Surface *scr = gfx_get_surface(0);
+	SDL_Surface *g = SDL_ConvertSurfaceFormat(scr, SDL_PIXELFORMAT_RGBA32, 0);
+	if (!g)
+		return NULL;
+	uint8_t *px = g->pixels;
+	for (int y = 0; y < g->h; y++) {
+		uint8_t *row = px + y * g->pitch;
+		for (int x = 0; x < g->w; x++) {
+			uint8_t *p = row + x * 4;
+			uint8_t l = (p[0] * 77 + p[1] * 151 + p[2] * 28) >> 8;
+			p[0] = p[1] = p[2] = l;
+			p[3] = 255;
+		}
+	}
+	return g;
+}
+
+static void replay_draw(SDL_Surface *grey, unsigned idx, unsigned n)
+{
+	nonomura_ms_begin(false);
+	gfx_text_set_size(mem_get_sysvar16(mes_sysvar16_font_height), 0);
+	SDL_Surface *ov = gfx_get_overlay(2);
+	SDL_Rect dr = { 0, 0, 640, 400 };
+	SDL_SetSurfaceBlendMode(grey, SDL_BLENDMODE_NONE);
+	SDL_BlitSurface(grey, &dr, ov, &dr);
+	blit_blend(mw.frame, 0, 104, 608, 104, ov, 16, 280);
+	char *txt = nonomura_backlog_entry_utf8(idx);
+	int y = 316, lh = mem_get_sysvar16(mes_sysvar16_font_height) + mem_get_sysvar16(mes_sysvar16_line_space);
+	const char *p = txt;
+	while (*p && y < 316 + 3 * lh) {
+		char line[512];
+		unsigned w = 0, len = 0;
+		const char *q = p;
+		while (*q) {
+			char one[8];
+			unsigned c = 1;
+			while ((((uint8_t)q[c]) & 0xc0) == 0x80)
+				c++;
+			memcpy(one, q, c);
+			one[c] = 0;
+			unsigned cw = nonomura_ms_width(one);
+			if (w + cw > 544 || len + c >= sizeof(line))
+				break;
+			memcpy(line + len, q, c);
+			len += c;
+			w += cw;
+			q += c;
+		}
+		if (!len) {
+			q++;
+		}
+		line[len] = 0;
+		nonomura_ms_text(34, y, line);
+		y += lh;
+		p = q;
+	}
+	free(txt);
+	nonomura_ms_flush();
+	(void)n;
+}
+
+static void replay_mode(void)
+{
+	unsigned n = nonomura_backlog_count();
+	if (!n)
+		return;
+	mw_init();
+	SDL_Surface *grey = grey_screen();
+	if (!grey)
+		return;
+	unsigned idx = n - 1;
+	bool redraw = true;
+	input_wait_until_up(INPUT_ACTIVATE);
+	input_wait_until_up(INPUT_CANCEL);
+	while (true) {
+		if (redraw) {
+			replay_draw(grey, idx, n);
+			redraw = false;
+		}
+		int step = 0;
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			break;
+		}
+		enum cursor_direction dir = cursor_get_direction();
+		cursor_set_direction(CURSOR_DIR_NONE);
+		if (dir == CURSOR_DIR_UP) step = -1;
+		else if (dir == CURSOR_DIR_DOWN) step = 1;
+		else if (input_down(INPUT_UP)) { step = -1; input_wait_until_up(INPUT_UP); }
+		else if (input_down(INPUT_DOWN)) { step = 1; input_wait_until_up(INPUT_DOWN); }
+		else if (input_down(INPUT_ACTIVATE)) {
+			unsigned cx, cy;
+			cursor_get_pos(&cx, &cy);
+			input_wait_until_up(INPUT_ACTIVATE);
+			if (cy >= 280 && cy <= 304) {
+				if (cx >= 474 && cx < 518) step = -1;
+				else if (cx >= 562 && cx <= 612) step = 1;
+			}
+		}
+		if (step < 0 && idx > 0) {
+			idx--;
+			redraw = true;
+		} else if (step > 0) {
+			if (idx + 1 >= n)
+				break;
+			idx++;
+			redraw = true;
+		}
+		vm_peek();
+		vm_delay(16);
+	}
+	SDL_FreeSurface(grey);
+	nonomura_ms_end();
+	mw.dirty = true;
+}
+
 /*
  * End of a message (0x4342d0 mode 0): wait for a click, Enter or Ctrl (skip),
  * or the auto mode delay ([Msg] IsAutoMes). Right click hides the window
@@ -429,11 +558,10 @@ static void wait_message(void)
 				continue;
 			}
 			// the button row of window B (area 142 of the EXE): id 1 = the
-			// previous lines / voice buttons (the original shows the previous
-			// message in a grey screen, we open the list of previous lines),
-			// id 0 = the arrow, which goes on like a click anywhere
+			// previous message / voice buttons (replay mode), id 0 = the
+			// arrow, which goes on like a click anywhere
 			if (mw.window && cx >= 474 && cx <= 562 && cy >= 280 && cy <= 304) {
-				nonomura_backlog_view();
+				replay_mode();
 				mw.dirty = true;
 				continue;
 			}

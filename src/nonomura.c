@@ -1876,6 +1876,18 @@ static void bl_add_text(const char *text)
 	bl_len += n;
 }
 
+unsigned nonomura_backlog_count(void) { return bl_count; }
+// entry i (0 = oldest) as UTF-8, caller frees
+char *nonomura_backlog_entry_utf8(unsigned i)
+{
+	if (i >= bl_count)
+		return strdup("");
+	string u = ai5_cstring_to_utf8_mixed((const char*)bl_entry(i) + 1);
+	char *r = strdup(u);
+	string_free(u);
+	return r;
+}
+
 unsigned nonomura_backlog_last_chars(void)
 {
 	unsigned e = bl_open ? bl_count : bl_count ? bl_count - 1 : 0;
