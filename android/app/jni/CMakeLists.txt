@@ -116,6 +116,7 @@ add_library(main SHARED
 	${ENGINE}/kakyuusei2008_mesw.c
 	${ENGINE}/kakyuusei2008_map.c
 	${ENGINE}/kakyuusei2008_slot.c
+	${ENGINE}/kakyuusei2008_girls.c
 	${ENGINE}/ini.c
 	${ENGINE}/input.c
 	${ENGINE}/isaku/isaku.c

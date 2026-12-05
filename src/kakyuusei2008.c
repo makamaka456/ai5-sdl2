@@ -42,6 +42,7 @@ void k8_title_menu(struct param_list *params);
 void k8_util_mesw(struct param_list *params);
 void k8_util_map(struct param_list *params);
 void k8_util_slot(struct param_list *params);
+void k8_util_girls(struct param_list *params);
 void k8_mesw_update(void);
 void k8_stmt_menu_group(void);
 void k8_stmt_defmenu(void);
@@ -165,6 +166,7 @@ static void kakyuusei2008_util(struct param_list *params)
 	case 6: k8_util_map(params); break;
 	case 1000: k8_title_menu(params); break;
 	case 1200: k8_util_slot(params); break;
+	case 1210: k8_util_girls(params); break;
 	case 1100:
 		// AI5WIN.exe 0x4162e0 / 0x416540: show surface p2 (640x400) on the
 		// screen with an 8x8 dissolve (simplified)

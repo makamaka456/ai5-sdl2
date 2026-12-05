@@ -58,6 +58,7 @@ sources = [
   'src/kakyuusei2008_mesw.c',
   'src/kakyuusei2008_map.c',
   'src/kakyuusei2008_slot.c',
+  'src/kakyuusei2008_girls.c',
   'src/isaku/isaku.c',
   'src/isaku/item_window.c',
   'src/kakyuusei.c',
