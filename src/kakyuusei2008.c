@@ -21,6 +21,7 @@
 #include "vm.h"
 #include "vm_private.h"
 #include "ai5.h"
+#include "encoding.h"
 
 /*
  * Kakyuusei, 2008 Windows release (AI5WIN.exe built 2008-07-18).
@@ -57,8 +58,43 @@ void nonomura_read_save_file(const char *fmt, unsigned no, uint8_t *buf, size_t 
 static void (*nonomura_init_fn)(void);
 static void (*nonomura_update_fn)(void);
 
+/*
+ * Default hero name "켄타로" (the original's default, also in the patched EXE
+ * at 0x47d894 for the unused CName screen 0x437b20). The name field is at
+ * heap + 2880 = 0x2fe0 (NAME.MES var16[0]), 11 bytes.
+ *  - The Korean patch starts a new game with an empty name (Wine: empty box):
+ *    fill it in when NAME.MES starts (its first statement is System[10]).
+ *  - The saves shipped with the game (FLAG05/FLAG08, written by the unused
+ *    developer script FLAGINI.MES) hold the untranslated Japanese default
+ *    "けんたろう" in Shift-JIS: replace that exact value in Korean mode.
+ */
+#define NAME_OFF 0x2fe0
+static const char name_kana[] = "\x82\xaf\x82\xf1\x82\xbd\x82\xeb\x82\xa4";
+static const char name_ko[] = "\xc4\xcb\xc5\xb8\xb7\xce";
+
+static void k8_default_name(bool fill_empty)
+{
+	uint8_t *p = memory_raw + NAME_OFF;
+	if (!text_encoding_is_cp949())
+		return;
+	bool kana = !memcmp(p, name_kana, 10) && !p[10];
+	if (!kana && !(fill_empty && !p[0]))
+		return;
+	memset(p, 0, 11);
+	memcpy(p, name_ko, 6);
+}
+
+static void (*nonomura_sys10_fn)(struct param_list *params);
+static void kakyuusei2008_sys10(struct param_list *params)
+{
+	if (!strcasecmp(mem_mes_name(), "NAME.MES"))
+		k8_default_name(true);
+	nonomura_sys10_fn(params);
+}
+
 static void kakyuusei2008_update(void)
 {
+	k8_default_name(false);
 	nonomura_update_fn();
 	k8_effects_update();
 	k8_mesw_update();
@@ -196,6 +232,8 @@ static void kakyuusei2008_register(void)
 	g->mem_init = kakyuusei2008_mem_init;
 	nonomura_mem_restore_fn = game_nonomura.mem_restore;
 	g->mem_restore = kakyuusei2008_mem_restore;
+	nonomura_sys10_fn = game_nonomura.sys[10];
+	g->sys[10] = kakyuusei2008_sys10;
 	g->var4_size = 0x2000;
 	g->mem16_size = 0x4000 + VM_MAX_ARGS * 4;
 	nonomura_util_fn = game_nonomura.util[0];
