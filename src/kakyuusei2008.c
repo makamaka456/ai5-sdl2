@@ -43,6 +43,8 @@ void k8_util_mesw(struct param_list *params);
 void k8_util_map(struct param_list *params);
 void k8_util_slot(struct param_list *params);
 void k8_util_girls(struct param_list *params);
+bool k8_util_effects(struct param_list *params);
+void k8_effects_update(void);
 void k8_mesw_update(void);
 void k8_stmt_menu_group(void);
 void k8_stmt_defmenu(void);
@@ -58,6 +60,7 @@ static void (*nonomura_update_fn)(void);
 static void kakyuusei2008_update(void)
 {
 	nonomura_update_fn();
+	k8_effects_update();
 	k8_mesw_update();
 }
 static void (*nonomura_mem_init_fn)(void);
@@ -172,7 +175,10 @@ static void kakyuusei2008_util(struct param_list *params)
 		// screen with an 8x8 dissolve (simplified)
 		gfx_copy_progressive(0, 0, 640, 400, vm_expr_param(params, 2), 0, 0, 0);
 		break;
-	default: nonomura_util_fn(params); break;
+	default:
+		if (!k8_util_effects(params))
+			nonomura_util_fn(params);
+		break;
 	}
 }
 

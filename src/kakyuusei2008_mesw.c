@@ -775,6 +775,17 @@ static unsigned adv_select(int type, unsigned group, bool cancel_ok)
 	return result;
 }
 
+void k8_mesw_show(bool on)
+{
+	mw.window = on;
+	if (!memory_raw[0x80 + 4001]) {
+		mw.days = on;
+		mw.tm = on;
+	}
+	mw.dirty = true;
+	k8_mesw_update();
+}
+
 static const char *str_param(struct param_list *params, unsigned i)
 {
 	if (i < params->nr_params && params->params[i].type == MES_PARAM_STRING)
@@ -793,7 +804,9 @@ void k8_util_mesw(struct param_list *params)
 	case 11:
 		break;
 	case 1:
-		mw.window = true;
+		// AI5WIN.exe 0x434680: the window (and the boxes, unless
+		// var4[4001] keeps them hidden) shown (p != 0) or hidden
+		k8_mesw_show(on);
 		break;
 	case 2: mw.window = on; break;
 	case 3: mw.days = on; break;

@@ -742,21 +742,19 @@ static void ax_run_wait(unsigned i)
 	ax[i].state = 0xff;
 }
 
-static void nonomura_ax(struct param_list *params)
+// for the games built on this file: System.function[3](op, g, s, off) from C
+bool nonomura_ax_op(unsigned op, unsigned g, unsigned s, uint32_t off)
 {
-	unsigned g = param_or(params, 1, 0), s = param_or(params, 2, 0);
 	unsigned i = (g * 32 + s) % AX_STREAMS;
 	if (debug_on("NN_DEBUG_CG"))
-		NOTICE("ax op %u g=%u s=%u off=%x", (unsigned)vm_expr_param(params, 0), g, s, (unsigned)param_or(params, 3, 0));
-	switch (vm_expr_param(params, 0)) {
-	case 0: {
-		uint32_t off = param_or(params, 3, 0);
+		NOTICE("ax op %u g=%u s=%u off=%x", op, g, s, (unsigned)off);
+	switch (op) {
+	case 0:
 		memset(&ax[i], 0, sizeof(ax[i]));
 		ax[i].file = off;
 		ax[i].code = off + ax_u32(off + i * 4);
 		ax[i].state = 0xff;
 		break;
-	}
 	case 1:
 		if (ax[i].code) {
 			ax[i].state = 0;
@@ -781,8 +779,16 @@ static void nonomura_ax(struct param_list *params)
 		}
 		break;
 	default:
-		log_unimplemented("System.function", 3, params);
+		return false;
 	}
+	return true;
+}
+
+static void nonomura_ax(struct param_list *params)
+{
+	if (!nonomura_ax_op(vm_expr_param(params, 0), param_or(params, 1, 0),
+				param_or(params, 2, 0), param_or(params, 3, 0)))
+		log_unimplemented("System.function", 3, params);
 }
 
 /*
@@ -797,6 +803,14 @@ static struct { char name[32]; int x, y, w, h; } pic_cache[NR_CACHE];
 static void load_picture(const char *name, unsigned dst, bool pos, int x, int y)
 {
 	struct cg *cg = cg_copy_direct(name);
+	// Kakyuusei (2008): 22 names of the scripts end in .gp8, the archive
+	// has the same names as .mmo
+	const char *dot = strrchr(name, '.');
+	if (!cg && dot && !strcasecmp(dot, ".gp8") && dot - name < 28) {
+		char alt[40];
+		snprintf(alt, sizeof(alt), "%.*s.mmo", (int)(dot - name), name);
+		cg = cg_copy_direct(alt);
+	}
 	if (!cg) {
 		WARNING("Failed to load CG \"%s\"", name);
 		return;
@@ -1313,6 +1327,10 @@ static void nonomura_bgm(struct param_list *params)
 			audio_bgm_play(bgm_queued, false);
 			apply_volume(AUDIO_CH_BGM, "Music");
 		}
+		break;
+	case 5:
+		// Kakyuusei (2008) music room: is the music still playing (var32[18])
+		mem_set_var32(18, audio_is_playing(AUDIO_CH_BGM));
 		break;
 	default:
 		log_unimplemented("System.function", 5, params);
