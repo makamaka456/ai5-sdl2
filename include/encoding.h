@@ -61,6 +61,7 @@ unsigned unicode_to_cp949(unsigned u);
 // like ai5_char_is_2byte / ai5_char_to_unicode, but Shift-JIS if `sjis`
 bool ai5_char_is_2byte_enc(uint8_t b, bool sjis);
 const char *ai5_char_to_unicode_enc(const char *src, int *dst, bool sjis);
+string ai5_cstring_to_utf8_mixed(const char *src);
 // convert a script string to UTF-8
 string ai5_cstring_to_utf8(const char *src, size_t len);
 

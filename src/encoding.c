@@ -263,6 +263,30 @@ static string utf8_push(string s, unsigned u)
 	return string_concat_len(s, b, n);
 }
 
+/*
+ * Like ai5_cstring_to_utf8, but Korean-mode text that mixes Shift-JIS kana
+ * (e.g. a default hero name the patch left as hiragana, joined with Korean
+ * text in one string): a 2-byte char whose lead byte is below 0xa1 is not
+ * KS X 1001 Hangul (patch text never uses the CP949 extension), read it as
+ * Shift-JIS.
+ */
+string ai5_cstring_to_utf8_mixed(const char *src)
+{
+	if (!text_encoding_is_cp949())
+		return ai5_cstring_to_utf8(src, 0);
+	string out = string_empty();
+	while (*src) {
+		int ch;
+		uint8_t l = (uint8_t)src[0];
+		if (l >= 0x81 && l < 0xa1 && src[1])
+			src = ai5_char_to_unicode_enc(src, &ch, true);
+		else
+			src = ai5_char_to_unicode(src, &ch);
+		out = utf8_push(out, ch);
+	}
+	return out;
+}
+
 string ai5_cstring_to_utf8(const char *src, size_t len)
 {
 	if (!text_encoding_is_cp949() && !sjis_remap)

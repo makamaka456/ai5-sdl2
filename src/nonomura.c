@@ -1848,10 +1848,16 @@ static uint8_t *bl_entry(unsigned i)
 	return memory.backlog + i * BL_SIZE;
 }
 
+static bool bl_memory_names;
+void nonomura_backlog_memory_names(bool on) { bl_memory_names = on; }
+
 static void bl_add_text(const char *text)
 {
 	// text run from memory (menu entries, the backlog itself) is not logged
-	if (!(mem_get_sysvar16(mes_sysvar16_flags) & 0x10) || vm.ip.code == memory_raw)
+	// (Kakyuusei 2008 prints the speaker name from a string held in memory
+	// in the middle of a message: log it while an entry is open.)
+	if (!(mem_get_sysvar16(mes_sysvar16_flags) & 0x10) ||
+			(vm.ip.code == memory_raw && !(bl_memory_names && bl_open)))
 		return;
 	if (!bl_open) {
 		if (bl_count == BL_ENTRIES) {
@@ -1971,7 +1977,7 @@ static unsigned bl_wrap(struct bl_line *lines, unsigned max_lines, char (*texts)
 {
 	unsigned nr = 0;
 	for (unsigned e = 0; e < bl_count && nr + 2 < max_lines; e++) {
-		string utf8 = ai5_cstring_to_utf8((const char*)bl_entry(e) + 1, 0);
+		string utf8 = ai5_cstring_to_utf8_mixed((const char*)bl_entry(e) + 1);
 		snprintf(texts[e], BL_SIZE * 3, "%s", utf8);
 		string_free(utf8);
 		const char *p = texts[e];

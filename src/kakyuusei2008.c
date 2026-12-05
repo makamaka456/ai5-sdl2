@@ -38,6 +38,7 @@
  */
 struct game game_kakyuusei2008;
 
+void nonomura_backlog_memory_names(bool on);
 void nonomura_set_layout(unsigned var4_size, unsigned heap_off, unsigned args_off);
 void k8_title_menu(struct param_list *params);
 void k8_util_mesw(struct param_list *params);
@@ -150,6 +151,7 @@ static void kakyuusei2008_mem_init(void)
 	nonomura_set_save_dir("ELFIMAGE/save");
 	nonomura_set_flag_size(FLAG_SIZE);
 	nonomura_set_ax_surface(8);
+	nonomura_backlog_memory_names(true);
 	nonomura_use_kakyuusei2008_options();
 	nonomura_mem_init_fn();
 	uint16_t flags = mem_get_sysvar16(mes_sysvar16_flags) | 0x2000;
