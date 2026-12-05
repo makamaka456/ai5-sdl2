@@ -95,7 +95,9 @@ static void kakyuusei2008_sys10(struct param_list *params)
 
 static void kakyuusei2008_update(void)
 {
-	k8_default_name(false);
+	// the girls' memory scenes (SCENE_*.MES, started from the title without
+	// a loaded game) print the hero's name from an empty field otherwise
+	k8_default_name(!strncasecmp(mem_mes_name(), "SCENE_", 6));
 	nonomura_update_fn();
 	k8_effects_update();
 	k8_mesw_update();
@@ -250,6 +252,11 @@ static void kakyuusei2008_register(void)
 	// the animation sheets (*AN.MMO, up to 2016x864 / 640x1800), the title
 	// menu parts (menu.mmo 672x1024) and the name entry parts are bigger
 	// than Nonomura Byouin's
+	// (surface 3 holds albump.mmo, the CG mode album, 656x504)
+	if (g->surface_sizes[3].w < 656)
+		g->surface_sizes[3].w = 656;
+	if (g->surface_sizes[3].h < 504)
+		g->surface_sizes[3].h = 504;
 	for (unsigned i = 0; i < 20; i++) {
 		if (g->surface_sizes[i].w && (i == 1 || i == 8 || i == 9)) {
 			g->surface_sizes[i].w = 2048;

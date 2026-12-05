@@ -1,0 +1,12 @@
+import shutil
+shutil.copy('/home/user/gamedata/kakyuusei2/save/FLAG08','/tmp/k2run/save/FLAG08')
+exec(open('/tmp/k2run/drive.py').read())
+wait(9)
+click(320,248); wait(6); click(173,155); wait(5); shot('p0')
+click(150,115); wait(4); shot('p1')
+click(320,200); wait(2); shot('p2')
+x("click 3"); wait(3); shot('p3')
+click(300,24); wait(3); shot('p4')
+click(150,115); wait(6); shot('p5')
+click(320,350); wait(2); shot('p6')
+click(320,350); wait(2); shot('p7')
