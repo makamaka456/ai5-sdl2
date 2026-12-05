@@ -165,3 +165,10 @@
 - 이름 깨진 사진(`궚귪궫귣궎`)은 Wine 원본 재생 모드 화면으로 추정, 가나 이름을 CP949로 읽은 것.
 - 시험 스크립트는 `run.sh`에 **절대 경로**로 줘야 함(run.sh가 폴더를 옮김). 저장이 없으면 타이틀 없이 바로 이름 입력으로 감 → 타이틀 시험은 `SAVE05=1`. Wine 앨범 쪽은 마우스 클릭이 안 먹음.
 - 새 시험: `t_p5.py`·`t_p5b.py`·`t_p5c.py`(감상 모드), `K8_TXTDUMP` 같은 임시 디버그는 제거함.
+
+## P6 진행 (2026-12-05, Sonnet 5.5 · medium) — 런처 등록 코드
+- `LauncherActivity.GAMES`: `kakyuusei` 표시 이름 "하급생 (1998)"(ID 그대로), 새 줄 `kakyuusei2008` "하급생 (2008)"(한글판 표시 파일 없음 — 엔진이 대본 글자로 한글판 자동 감지, 노노무라와 같음). 옛 "하급생" 줄에 2008 폴더(`ELFIMAGE/mmo.arc` 있음)를 넣어 둔 사용자는 한 번만 새 줄로 옮김(`migrated.kakyuusei2008`).
+- `AppSettings.GAME_BUTTONS` `kakyuusei2008`: 대본이 읽는 키(0 결정·1 취소·6 Shift·7 Ctrl, `game-keys.sh` 대신 대본 덤프의 `System.function[18]` 호출 12개로 확인)에 맞춰 메뉴(ESC=오른쪽 클릭 = 시스템 메뉴)·넘기기(Ctrl)·결정·⚙(+숨김 효과 빨리 Shift·방향키). 지난 대사·창 숨기기는 키가 아니라 시스템 메뉴·버튼 줄에 있어 따로 버튼을 안 만듦. 패드 기본값은 공통(`*`).
+- 엔진 쪽은 이미 `--game=kakyuusei2008`·CMake 목록·`AI5_SAVE_DIR=launcher-save`(상대 경로) 동작. PC에서 심볼릭 링크 복사본(`/tmp/k2lnk`, 실행 때 게임 폴더 안 `launcher-save` 폴더 생성, 배포 `ELFIMAGE/save`의 FLAG 파일 복사) 확인.
+- **알게 된 것**: 배포본의 `ELFIMAGE/save/FLAG00~05`는 flagini로 만든 **빈 저장**(날짜 0) → 처음 실행하면 타이틀 없이 바로 이름 입력으로 감(원본도 같음). 내 시험용 저장(`gamedata/kakyuusei2/save/FLAG05`·FLAG08, 2008-08-01 날짜)은 루트 `save/`에 있고 게임이 안 읽음.
+- **안 한 것**: Android SDK가 없어 자바를 여기서 컴파일하지 못함 → 푸시 뒤 Actions 빌드로 확인. 폰 실기 검수·가상 버튼 눈 확인은 사용자 폰에서(릴리즈 전). 릴리즈 노트(`android/release-notes.md`의 "하급생 아직 실행 안 됨" 문구)와 버전 올림은 P8.

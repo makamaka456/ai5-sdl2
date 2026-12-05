@@ -148,6 +148,11 @@ final class AppSettings {
                 + "shift|효과 빨리|left|0.25|0;" + ARROWS },
         { "kakyuusei", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "shift|효과 빨리|left|0.25|0;" + ARROWS },
+        // Kakyuusei 2008: scripts read Enter / click (0), ESC / right click (1),
+        // Shift (6, faster effects) and Ctrl (7, skip). Right click = system
+        // menu (hide window, backlog, auto / skip read text, settings, title)
+        { "kakyuusei2008", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
+                + "shift|효과 빨리|left|0.25|0;" + ARROWS },
         // YU-NO: ESC / right click = back (closes a sub menu, skips the
         // opening); the system menu is the "시스템" command, not a key.
         // Ctrl = skip, Shift = faster effects, ↑↓ = move in menus
@@ -405,6 +410,7 @@ final class AppSettings {
         { "doukyuusei", "Y=NONE;RIGHTTRIGGER=NONE" },
         { "hanahebi", "" },
         { "nonomura", "" },
+        { "kakyuusei2008", "" },
         { "aishimai", "" },
         // YU-NO: B / START = back, X = skip, R1 = faster effects, D-pad = menus
         { "yuno", "Y=NONE;LEFTSHOULDER=NONE;LEFTTRIGGER=NONE;RIGHTTRIGGER=NONE" },
