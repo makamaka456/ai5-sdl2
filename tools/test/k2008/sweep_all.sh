@@ -9,12 +9,13 @@ for f in $(cat "$LIST"); do
   grep -q "^$f " "$RES" 2>/dev/null && continue
   rm -rf $SV; mkdir -p $SV
   L="$OUT/logs/$f.log"
-  cd "$G" && env AI5_SAVE_DIR=$SV AI5_REDIRECT_MES="main.mes=$f" SDL_AUDIODRIVER=dummy DISPLAY=$DISPLAY "$BIN" --game=kakyuusei2008 "$G" > "$L" 2>&1 < /dev/null &
+  cd "$G"
+  env AI5_SAVE_DIR=$SV AI5_REDIRECT_MES="main.mes=$f" SDL_AUDIODRIVER=dummy DISPLAY=$DISPLAY "$BIN" --game=kakyuusei2008 "$G" > "$L" 2>&1 < /dev/null &
   PID=$!; sleep 4
   xdotool keydown ctrl
-  alive=1
+  alive=1; rc=-
   for i in $(seq 1 $N); do
-    kill -0 $PID 2>/dev/null || { alive=0; break; }
+    kill -0 $PID 2>/dev/null || { alive=0; wait $PID; rc=$?; break; }
     r=$((RANDOM % 10))
     if [ $((RANDOM % 25)) -eq 0 ]; then xdotool mousemove 885 687 click 1
     elif [ $r -lt 6 ]; then xdotool mousemove 640 620 click 1
@@ -26,6 +27,6 @@ for f in $(cat "$LIST"); do
   kill -9 $PID 2>/dev/null; wait $PID 2>/dev/null
   err=$(grep -aciE "error|fatal|abort|assert" "$L")
   first=$(grep -aiE "error|fatal|abort|assert" "$L" | head -1 | cut -c1-160)
-  echo "$f alive=$alive err=$err $first" >> "$RES"
+  echo "$f alive=$alive rc=$rc err=$err $first" >> "$RES"
 done
 echo DONE >> "$RES"
