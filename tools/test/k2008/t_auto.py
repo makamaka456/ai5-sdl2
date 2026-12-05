@@ -1,0 +1,7 @@
+exec(open('/tmp/k2run/drive.py').read())
+wait(9)
+click(320,150); wait(1)
+click(320,320); wait(7)
+x("click 3"); wait(1)
+click(320,177); wait(1)
+shot('au0'); wait(3); shot('au1'); wait(5); shot('au2')

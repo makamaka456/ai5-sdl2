@@ -1366,9 +1366,14 @@ static void nonomura_se(struct param_list *params)
 	}
 }
 
+static unsigned voice_serial;
+// for the games built on this file: how many voices were started so far
+unsigned nonomura_voice_serial(void) { return voice_serial; }
+
 static void voice_play(const char *name)
 {
 	if (setting_enabled("Voice", "IsVoice")) {
+		voice_serial++;
 		audio_voice_play(name, 0);
 		apply_volume(AUDIO_CH_VOICE0, "Voice");
 	}
@@ -1865,6 +1870,18 @@ static void bl_add_text(const char *text)
 	bl_len += n;
 }
 
+unsigned nonomura_backlog_last_chars(void)
+{
+	unsigned e = bl_open ? bl_count : bl_count ? bl_count - 1 : 0;
+	const uint8_t *p = bl_entry(e) + 1;
+	unsigned n = 0;
+	while (*p && p < bl_entry(e) + BL_SIZE) {
+		p += (*p >= 0x81) ? 2 : 1;
+		n++;
+	}
+	return n;
+}
+
 /*
  * Our own modal screens (backlog, settings): drawn into overlay 2 over the
  * game screen. Text is drawn on a scratch surface and keyed onto it.
@@ -1940,6 +1957,9 @@ void nonomura_ms_text(int x, int y, const char *utf8) { ms_text(x, y, utf8); }
 unsigned nonomura_ms_width(const char *utf8) { return ms_width(utf8); }
 void nonomura_ms_flush(void) { ms_flush(); }
 void nonomura_ms_end(void) { ms_end(); }
+
+// number of characters of the newest backlog entry (the auto advance delay)
+unsigned nonomura_backlog_last_chars(void);
 
 // backlog viewer ([19](6))
 struct bl_line { const char *start; unsigned len; int entry; };
@@ -2097,6 +2117,11 @@ static const struct nn_opt nn_opts_k2008[] = {
 	{ "자동 진행",            "Msg",        "IsAutoMes",    OPT_BOOL, 0 },
 	{ "자동 진행 빠르기",     "Msg",        "AutoMesSpeed", OPT_STEP, 5 },
 	{ "읽은 대사 건너뛰기",   "Msg",        "IsOneMes",     OPT_BOOL, 0 },
+	// only used by the original looking settings screen (kakyuusei2008_config.c)
+	{ "음악",                 "Music",      "IsMusic",      OPT_BOOL, 1 },
+	{ "효과음",               "Effect",     "IsEffect",     OPT_BOOL, 1 },
+	{ "티나 음성",            "Voice",      "TINA",         OPT_BOOL, 1 },
+	{ "화면 효과 속도",       "DispEffect", "IsPlay",       OPT_STEP, 0 },
 };
 static const struct nn_opt *nn_opts = nn_opts_nonomura;
 static unsigned nn_nr_opts = ARRAY_SIZE(nn_opts_nonomura);
@@ -2265,6 +2290,13 @@ static void settings_screen(void)
 
 void nonomura_settings_screen(void) { settings_screen(); }
 
+// for the games built on this file: apply the volumes and write CONFIG.TXT
+void nonomura_options_commit(void)
+{
+	opts_apply();
+	config_save();
+}
+
 static uint8_t mes_skip[MESSKIP_SIZE];
 
 static void nonomura_read_flags(struct param_list *params)
@@ -2319,23 +2351,29 @@ static void nonomura_sys15(struct param_list *params)
  * 2 -> 0x20 the settings dialog (also the window menu bar commands,
  * 0x40b3f0). Used by the system menu (LIBLARY sub 6).
  */
+// back to the title (System[28](0)); also for the system menu of Kakyuusei (2008)
+void nonomura_goto_title(char *mes)
+{
+	for (unsigned i = 0; i < NR_REGIONS; i++)
+		regions[i].visible = false;
+	for (unsigned k = 0; k < AX_STREAMS; k++) {
+		ax[k].state = 0xff;
+		ax[k].running = false;
+	}
+	proc_sp = 0;
+	audio_stop(AUDIO_CH_BGM);
+	audio_se_stop(0);
+	audio_voice_stop(0);
+	regions_compose();
+	vm_load_mes(mes);
+	vm_flag_on(FLAG_RETURN);
+}
+
 static void nonomura_sys28(struct param_list *params)
 {
 	switch (vm_expr_param(params, 0)) {
 	case 0:
-		for (unsigned i = 0; i < NR_REGIONS; i++)
-			regions[i].visible = false;
-		for (unsigned k = 0; k < AX_STREAMS; k++) {
-			ax[k].state = 0xff;
-			ax[k].running = false;
-		}
-		proc_sp = 0;
-		audio_stop(AUDIO_CH_BGM);
-		audio_se_stop(0);
-		audio_voice_stop(0);
-		regions_compose();
-		vm_load_mes("main.mes");
-		vm_flag_on(FLAG_RETURN);
+		nonomura_goto_title((char*)"main.mes");
 		break;
 	case 1:
 		if (gfx_confirm_quit())

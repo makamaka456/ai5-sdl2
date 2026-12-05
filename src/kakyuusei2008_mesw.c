@@ -16,6 +16,7 @@
 #include "ai5/cg.h"
 #include "ai5/mes.h"
 
+#include "audio.h"
 #include "ai5.h"
 #include "asset.h"
 #include "game.h"
@@ -64,6 +65,11 @@ void nonomura_alpha_clear(unsigned i, int x, int y, int w, int h);
 // helpers exported by nonomura.c
 void nonomura_backlog_view(void);
 void nonomura_settings_screen(void);
+void k8_config_screen(void);
+void nonomura_options_commit(void);
+unsigned nonomura_voice_serial(void);
+unsigned nonomura_backlog_last_chars(void);
+void nonomura_goto_title(char *mes);
 void nonomura_ms_begin(bool dim);
 void nonomura_ms_rect(int x, int y, int w, int h, int r, int g, int b);
 void nonomura_ms_text(int x, int y, const char *utf8);
@@ -79,6 +85,7 @@ static struct {
 	SDL_Surface *frame, *parts, *face;
 	bool window, days, tm, low;
 	bool hidden; // right click: hidden until the next click
+	unsigned voice_serial; // voices started when the message began
 	bool dirty;
 	uint16_t last_date, last_time, last_money, last_wd;
 } mw;
@@ -291,13 +298,49 @@ static void set_face(const char *name)
  * the native menu bar of the window); ours is a small list: hide the window,
  * backlog, settings, close.
  */
+static void toggle_ini(const char *section, const char *key)
+{
+	const char *v = config_ini_get(section, key);
+	config_ini_set(section, key, v && atoi(v) ? "0" : "1");
+	nonomura_options_commit();
+}
+
+// AI5WIN.exe 0x40ca20: the move speed is System.var16[22] (16 slow, 8, 4, 2 fastest)
+static const char *speed_name(void)
+{
+	switch (mem_get_var16(22)) {
+	case 16: return "느림";
+	case 8: return "보통";
+	case 4: return "빠름";
+	case 2: return "최고속도";
+	}
+	return "보통";
+}
+
+static void cycle_speed(void)
+{
+	static const uint16_t v[4] = { 16, 8, 4, 2 };
+	unsigned i = 0;
+	while (i < 4 && v[i] != mem_get_var16(22))
+		i++;
+	mem_set_var16(22, v[(i + 1) % 4]);
+}
+
 static void system_menu(void)
 {
-	static const char *items[] = { "대사창 숨기기", "지난 대사", "환경 설정", "닫기" };
-	char txt[4][256];
-	for (unsigned i = 0; i < 4; i++)
-		snprintf(txt[i], sizeof(txt[i]), "%s", items[i]);
-	const int n = 4, w = 220, h = n * CH_ROW + 16, y0 = (400 - h) / 2, x0 = (640 - w) / 2;
+	enum { M_HIDE, M_LOG, M_ONE, M_AUTO, M_CONFIG, M_SPEED, M_TITLE, M_QUIT, M_CLOSE, M_N };
+	char txt[M_N][64];
+	const char *one = config_ini_get("Msg", "IsOneMes"), *autom = config_ini_get("Msg", "IsAutoMes");
+	snprintf(txt[M_HIDE], sizeof(txt[0]), "대사창 숨기기");
+	snprintf(txt[M_LOG], sizeof(txt[0]), "지난 대사");
+	snprintf(txt[M_ONE], sizeof(txt[0]), "읽은글 스킵: %s", one && atoi(one) ? "켬" : "끔");
+	snprintf(txt[M_AUTO], sizeof(txt[0]), "자동진행: %s", autom && atoi(autom) ? "켬" : "끔");
+	snprintf(txt[M_CONFIG], sizeof(txt[0]), "환경설정");
+	snprintf(txt[M_SPEED], sizeof(txt[0]), "이동속도: %s", speed_name());
+	snprintf(txt[M_TITLE], sizeof(txt[0]), "타이틀로 이동");
+	snprintf(txt[M_QUIT], sizeof(txt[0]), "게임 종료");
+	snprintf(txt[M_CLOSE], sizeof(txt[0]), "닫기");
+	const int n = M_N, w = 240, h = n * CH_ROW + 16, y0 = (400 - h) / 2, x0 = (640 - w) / 2;
 	int hover = -1, shown = -2, pick = -1;
 	input_wait_until_up(INPUT_CANCEL);
 	while (pick < 0) {
@@ -325,9 +368,9 @@ static void system_menu(void)
 			if (hv >= 0)
 				pick = hv;
 			else
-				pick = 3;
+				pick = M_CLOSE;
 		} else if (input_down(INPUT_CANCEL)) {
-			pick = 3;
+			pick = M_CLOSE;
 		}
 		vm_peek();
 		vm_delay(16);
@@ -335,9 +378,19 @@ static void system_menu(void)
 	input_wait_until_up(INPUT_CANCEL);
 	nonomura_ms_end();
 	switch (pick) {
-	case 0: mw.hidden = true; break;
-	case 1: nonomura_backlog_view(); break;
-	case 2: nonomura_settings_screen(); break;
+	case M_HIDE: mw.hidden = true; break;
+	case M_LOG: nonomura_backlog_view(); break;
+	case M_ONE: toggle_ini("Msg", "IsOneMes"); break;
+	case M_AUTO: toggle_ini("Msg", "IsAutoMes"); break;
+	case M_CONFIG: k8_config_screen(); break;
+	case M_SPEED: cycle_speed(); break;
+	case M_TITLE:
+		nonomura_goto_title(config.start_mes);
+		break;
+	case M_QUIT:
+		if (gfx_confirm_quit())
+			sys_exit(0);
+		break;
 	}
 }
 
@@ -350,8 +403,15 @@ static void wait_message(void)
 {
 	if (getenv("K8_DEBUG_MES"))
 		NOTICE("mesw wait (window %d days %d tm %d)", mw.window, mw.days, mw.tm);
-	const char *autos = config_ini_get("Msg", "IsAutoMes");
-	bool automes = autos && atoi(autos) == 1;
+	// auto advance (AI5WIN.exe 0x434b90 / 0x436050): a message with a voice
+	// goes on when the voice has ended, the others after
+	// 500 + 25.5 * (10 - AutoMesSpeed) * (characters / 2) ms
+	const char *spd = config_ini_get("Msg", "AutoMesSpeed");
+	int speed = spd ? atoi(spd) : 5;
+	speed = speed < 0 ? 0 : speed > 10 ? 10 : speed;
+	unsigned delay = 500 + (unsigned)(25.5 * (10 - speed) * (nonomura_backlog_last_chars() / 2));
+	const char *voice_on = config_ini_get("Voice", "IsVoice");
+	bool has_voice = nonomura_voice_serial() != mw.voice_serial && (!voice_on || atoi(voice_on) == 1);
 	unsigned t0 = SDL_GetTicks();
 	while (true) {
 		if (input_down(INPUT_CTRL)) {
@@ -360,9 +420,20 @@ static void wait_message(void)
 			break;
 		}
 		if (input_down(INPUT_ACTIVATE)) {
+			unsigned cx, cy;
+			cursor_get_pos(&cx, &cy);
 			input_wait_until_up(INPUT_ACTIVATE);
 			if (mw.hidden) {
 				mw.hidden = false;
+				mw.dirty = true;
+				continue;
+			}
+			// the button row of window B (area 142 of the EXE): id 1 = the
+			// previous lines / voice buttons (the original shows the previous
+			// message in a grey screen, we open the list of previous lines),
+			// id 0 = the arrow, which goes on like a click anywhere
+			if (mw.window && cx >= 474 && cx <= 562 && cy >= 280 && cy <= 304) {
+				nonomura_backlog_view();
 				mw.dirty = true;
 				continue;
 			}
@@ -378,8 +449,15 @@ static void wait_message(void)
 				mw.dirty = true;
 			}
 		}
-		if (automes && !mw.hidden && SDL_GetTicks() - t0 > 2500)
-			break;
+		const char *autos = config_ini_get("Msg", "IsAutoMes");
+		if (autos && atoi(autos) == 1 && !mw.hidden) {
+			if (has_voice) {
+				if (!audio_is_playing(AUDIO_CH_VOICE0))
+					break;
+			} else if (SDL_GetTicks() - t0 > delay) {
+				break;
+			}
+		}
 		vm_peek();
 		vm_delay(16);
 	}
@@ -399,6 +477,7 @@ static void new_page(void)
 	int y1 = mem_get_sysvar16(mes_sysvar16_text_end_y);
 	mem_set_sysvar16(mes_sysvar16_text_cursor_x, x0);
 	mem_set_sysvar16(mes_sysvar16_text_cursor_y, y0);
+	mw.voice_serial = nonomura_voice_serial();
 	mem_set_sysvar16(mes_sysvar16_dst_surface, TEXT_SURFACE);
 	nonomura_alpha_clear(TEXT_SURFACE, x0 - 16, y0 - 16, x1 - x0 + 32, y1 - y0 + 32);
 	mw.dirty = true;
@@ -838,6 +917,12 @@ void k8_util_mesw(struct param_list *params)
 		k8_mesw_update();
 		wait_message();
 		new_page();
+		break;
+	case 30:
+	case 31:
+		// AI5WIN.exe 0x4342d0 mode 2: the scripts (LIBLARY sub 34 / 35) enter and
+		// leave a second kind of list window (class CNormalSelect) around some
+		// messages; what it shows was not found, so it is left out
 		break;
 	default:
 		WARNING("kakyuusei2008: Util(1,%u) not implemented", op);

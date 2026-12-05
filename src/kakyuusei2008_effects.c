@@ -12,6 +12,9 @@
 #include "nulib.h"
 #include "nulib/little_endian.h"
 #include "ai5/mes.h"
+#include "ai5/cg.h"
+#include "asset.h"
+#include <stdio.h>
 
 #include "cursor.h"
 #include "game.h"
@@ -29,6 +32,7 @@
  *   127   panorama of a big picture in surface 9 (0x416790)
  *   129   start / 130 stop the spinning background of the coffee cup ride
  *         (class CJetCorstar, task 0x4321e0)
+ *   111   calendar (class CCalendar, 0x413b70 / 0x413f90)
  *   138   staff roll (class CStaffRoll, 0x4429c0 / 0x442a00)
  *   141   remember the time / 142 minutes and seconds since then (0x42da50)
  *   1300  cross fade from the screen to surface 10 (0x417aa0)
@@ -210,6 +214,90 @@ void k8_effects_update(void)
 		jet.y = 0;
 }
 
+
+/*
+ * Util(111): the calendar (CCalendar, AI5WIN.exe 0x413b70 / 0x413f90 /
+ * 0x4142f0 / 0x4143a0; the loop is the common CSelect loop 0x43fd80: a left
+ * click or Enter closes it, the right button does nothing).
+ * The month picture (Ngatu.mmo, 640x400, only x 130-509 is shown) is made in
+ * surface 8; the sheet of surface 4 holds the circle of today (marker.mmo at
+ * x 380) and the 24x24 faces (calface.mmo at x 600, the type n at y 24n).
+ * var16[7] = month * 100 + day (April = 4xx ... December = 12xx, January 13xx,
+ * February 14xx, March 15xx). The faces mark the days of the girls' events
+ * once their flag (var4[303-314]) is set; the circle is put around today.
+ */
+#define CAL_X 130
+#define CAL_W 380
+#define SRC_SHEET 4
+#define SRC_CAL   8
+#define SAVE_SCR  11
+
+// first weekday (0 = Sunday) of April ... March
+static const uint8_t cal_first[12] = { 1, 3, 6, 1, 4, 0, 2, 5, 0, 3, 6, 6 };
+
+struct cal_mark { uint8_t month, flag_off, day, face; };
+static const struct cal_mark cal_marks[] = {
+	{ 1, 0xb0, 18, 1 }, { 2, 0xb7, 21, 9 }, { 2, 0xba, 20, 12 },
+	{ 5, 0xb4, 1, 6 }, { 6, 0xb1, 12, 2 }, { 7, 0xb5, 8, 7 },
+	{ 8, 0xb3, 11, 4 }, { 9, 0xb2, 28, 3 }, { 10, 0xb8, 20, 10 },
+	{ 10, 0xb9, 3, 11 }, { 11, 0xaf, 14, 0 }, { 12, 0xb6, 1, 8 },
+};
+
+static bool cal_load(const char *name, unsigned dst, int x, int y)
+{
+	struct cg *cg = asset_cg_load(name);
+	if (!cg) {
+		WARNING("kakyuusei2008: \"%s\" not found", name);
+		return false;
+	}
+	cg->metrics.x = x;
+	cg->metrics.y = y;
+	gfx_draw_cg(dst, cg);
+	cg_free(cg);
+	return true;
+}
+
+static void util_calendar(void)
+{
+	unsigned date = mem_get_var16(7);
+	// test: K8_DEBUG_CAL=date shows that date with every event face
+	const char *dbg = getenv("K8_DEBUG_CAL");
+	if (dbg)
+		date = atoi(dbg);
+	// AI5WIN.exe 0x413f90: ranges of 100 per month (>= 1500 = March)
+	static const uint8_t month_of[] = { 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2, 3 };
+	unsigned idx = date < 500 ? 0 : date > 1500 ? 11 : (date - 400) / 100;
+	unsigned month = month_of[idx], first = cal_first[idx];
+	char name[16];
+	snprintf(name, sizeof(name), "%ugatu.mmo", month);
+
+	gfx_copy(CAL_X, 0, CAL_W, 400, SCREEN, CAL_X, 0, SAVE_SCR);
+	if (!cal_load(name, SRC_CAL, 0, 0))
+		return;
+	cal_load("calface.mmo", SRC_SHEET, 600, 0);
+	cal_load("marker.mmo", SRC_SHEET, 380, 0);
+	for (unsigned i = 0; i < sizeof(cal_marks) / sizeof(cal_marks[0]); i++) {
+		const struct cal_mark *m = &cal_marks[i];
+		if (m->month != month || (!dbg && memory_raw[0x100 + m->flag_off] != 1))
+			continue;
+		int n = first + m->day - 1;
+		gfx_copy_masked(600, m->face * 24, 24, 24, SRC_SHEET, (n % 7) * 48 + 164,
+				(n / 7) * 24 + 250, SRC_CAL, KEY);
+	}
+	int n = first + date % 100 - 1;
+	gfx_copy_masked(380, 0, 48, 56, SRC_SHEET, (n % 7) * 48 + 154, (n / 7) * 24 + 240,
+			SRC_CAL, KEY);
+	gfx_copy(CAL_X, 0, CAL_W, 400, SRC_CAL, CAL_X, 0, SCREEN);
+
+	input_wait_until_up(INPUT_ACTIVATE);
+	while (!input_down(INPUT_ACTIVATE)) {
+		vm_peek();
+		vm_delay(16);
+	}
+	input_wait_until_up(INPUT_ACTIVATE);
+	gfx_copy(CAL_X, 0, CAL_W, 400, SAVE_SCR, CAL_X, 0, SCREEN);
+}
+
 /*
  * Util(138): staff roll (CStaffRoll). The credits picture in surface 1
  * (1280x864, four columns of 320) scrolls up one line every 60 ms in the
@@ -310,6 +398,7 @@ bool k8_util_effects(struct param_list *params)
 	case 94:
 	case 133:
 		break;
+	case 111: util_calendar(); break;
 	case 127: util_panorama(params); break;
 	case 129: util_jet_start(); break;
 	case 130: jet.active = false; break;

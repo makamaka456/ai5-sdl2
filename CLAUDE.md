@@ -2,7 +2,7 @@
 
 > **새 방(세션)이면 먼저 `docs/handoff-hanahebi-ko.md`(인계·노하우·앞으로 할 일)를 읽는다.** 쉐이더(.slangp) 작업은 `docs/handoff-shader-ko.md`.  노노무라 포팅은 `docs/handoff-nonomura-ko.md`(2026-12-01 현재 N1~N5-1 끝, 맨 아래 "현재 상태 요약" 먼저). 작업 공간 준비·원본 비교 시험·릴리즈는 스킬 `elf-setup`·`hanahebi-verify`·`launcher-release`(`.claude/skills/`), 시험 스크립트는 `tools/test/`.
 
-> **하급생(2008) 포팅은 `docs/handoff-kakyuusei2008-ko.md`를 먼저 읽는다**(2026-12-05 P1~P4-b 끝, 다음 P4-c, 남은 단계·추천 모델 표 있음).
+> **하급생(2008) 포팅은 `docs/handoff-kakyuusei2008-ko.md`를 먼저 읽는다**(2026-12-05 P1~P4-c·P3 보충 끝, 다음 P5, 남은 단계·추천 모델 표 있음).
 
 ## 목표
 - 기존 한글패치 지원 게임 + 꽃과뱀(花と蛇, 2005, AI5WIN) 같은 새 elf 게임을 고를 수 있는 안드로이드 런처 APK를 직접 빌드한다.
