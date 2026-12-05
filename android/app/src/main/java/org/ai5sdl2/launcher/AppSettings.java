@@ -154,7 +154,8 @@ final class AppSettings {
         // Shift (6, faster effects) and Ctrl (7, skip). Right click = system
         // menu (hide window, backlog, auto / skip read text, settings, title)
         { "kakyuusei2008", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
-                + "shift|효과 빨리|left|0.25|0;" + ARROWS_ON },
+                + "hide|창 숨기기|left|0.25|1;log|지난 대사|left|0.40|1;"
+                + "shift|효과 빨리|left|0.55|0;" + ARROWS_ON },
         // YU-NO: ESC / right click = back (closes a sub menu, skips the
         // opening); the system menu is the "시스템" command, not a key.
         // Ctrl = skip, Shift = faster effects, ↑↓ = move in menus

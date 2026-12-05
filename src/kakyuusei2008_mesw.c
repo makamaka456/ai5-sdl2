@@ -568,6 +568,20 @@ static void wait_message(void)
 			}
 			break;
 		}
+		// Backspace = previous message (replay mode), Space = hide / show the
+		// window (the system menu entries; also the Android buttons)
+		if (input_down(INPUT_BACKSPACE)) {
+			input_wait_until_up(INPUT_BACKSPACE);
+			if (mw.window && !mw.hidden) {
+				replay_mode();
+				mw.dirty = true;
+			}
+		}
+		if (input_down(INPUT_SPACE)) {
+			input_wait_until_up(INPUT_SPACE);
+			mw.hidden = !mw.hidden;
+			mw.dirty = true;
+		}
 		if (input_down(INPUT_CANCEL)) {
 			input_wait_until_up(INPUT_CANCEL);
 			if (mw.hidden) {
