@@ -41,6 +41,7 @@ void nonomura_set_layout(unsigned var4_size, unsigned heap_off, unsigned args_of
 void k8_title_menu(struct param_list *params);
 void k8_util_mesw(struct param_list *params);
 void k8_util_map(struct param_list *params);
+void k8_util_slot(struct param_list *params);
 void k8_mesw_update(void);
 void k8_stmt_menu_group(void);
 void k8_stmt_defmenu(void);
@@ -132,6 +133,18 @@ static void kakyuusei2008_mem_restore(void)
 	mem_set_sysvar32(mes_sysvar32_eve_offset, 0x4c0000);
 	mem_set_sysvar32(mes_sysvar32_a6_offset, 0x4e0000);
 	mem_set_sysvar32(mes_sysvar32_map_data, offsetof(struct memory, map_data));
+	// test: K8_DEBUG_VAR16="12:9000,7:301" sets var16 values (12 = money / 100)
+	for (const char *e = getenv("K8_DEBUG_VAR16"); e && *e; ) {
+		unsigned i = strtoul(e, (char**)&e, 10), v = 0;
+		if (*e == ':')
+			v = strtoul(e + 1, (char**)&e, 10);
+		if (i < 26)
+			mem_set_var16(i, v);
+		while (*e && *e != ',')
+			e++;
+		if (*e == ',')
+			e++;
+	}
 }
 
 static void kakyuusei2008_init(void)
@@ -151,6 +164,7 @@ static void kakyuusei2008_util(struct param_list *params)
 	case 1: k8_util_mesw(params); break;
 	case 6: k8_util_map(params); break;
 	case 1000: k8_title_menu(params); break;
+	case 1200: k8_util_slot(params); break;
 	case 1100:
 		// AI5WIN.exe 0x4162e0 / 0x416540: show surface p2 (640x400) on the
 		// screen with an 8x8 dissolve (simplified)
