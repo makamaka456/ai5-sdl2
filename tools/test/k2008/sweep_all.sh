@@ -1,5 +1,5 @@
 #!/bin/bash
-# 2008판 대본 자동 시험: 대본을 하나씩 바로 시작(AI5_REDIRECT_MES) → 무작위 입력 N번 → 결과·경고 기록
+# 2008판 대본 자동 시험: 대본을 하나씩 바로 시작(AI5_REDIRECT_MES="open.mes=<대본>" — 2008은 시작 대본이 OPEN.MES. main.mes로 하면 장면이 안 뜨고 평범한 시작으로 감) → 무작위 입력 N번 → 결과·경고 기록
 # 사용: sweep_all.sh <대본 목록> <결과 폴더> [입력 횟수=120] [DISPLAY=:5]
 LIST=$1; OUT=$2; N=${3:-120}; export DISPLAY=${4:-:5}
 G=/home/user/gamedata/kakyuusei2; BIN=/home/user/ai5-sdl2/build/ai5
@@ -10,7 +10,7 @@ for f in $(cat "$LIST"); do
   rm -rf $SV; mkdir -p $SV
   L="$OUT/logs/$f.log"
   cd "$G"
-  env AI5_SAVE_DIR=$SV AI5_REDIRECT_MES="main.mes=$f" SDL_AUDIODRIVER=dummy DISPLAY=$DISPLAY "$BIN" --game=kakyuusei2008 "$G" > "$L" 2>&1 < /dev/null &
+  env AI5_SAVE_DIR=$SV AI5_REDIRECT_MES="open.mes=$f" SDL_AUDIODRIVER=dummy DISPLAY=$DISPLAY "$BIN" --game=kakyuusei2008 "$G" > "$L" 2>&1 < /dev/null &
   PID=$!; sleep 4
   xdotool keydown ctrl
   alive=1; rc=-

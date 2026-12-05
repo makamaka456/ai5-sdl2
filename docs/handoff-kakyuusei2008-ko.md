@@ -176,6 +176,7 @@
 - 교훈: 새 libai5 파일은 NDK(clang 최신, 암시적 선언 금지)로도 확인할 것.
 
 ## P7 자동 시험 결과 (2026-12-05, Haiku→Sonnet 5.5, 사람 확인 전)
+> **정정(같은 날)**: 아래 첫 시험(1015개 오류 0)은 **무효**. `AI5_REDIRECT_MES="main.mes=<대본>"`은 2008에서 장면을 시작하지 못함(시작 대본이 OPEN.MES) → 매번 평범한 새 게임 시작(이름 입력 → 도게자 마스터)만 돌았음. **올바른 방법은 `AI5_REDIRECT_MES="open.mes=<대본>"`**(43C로 방 장면이 바로 뜨는 것 화면 확인). 스크립트를 고쳐 `/tmp/k2sweep/v2`에 다시 시험 중. 아래 "함정"(게임이 안 죽음·메모리)은 여전히 유효.
 - 도구: `tools/test/k2008/sweep_all.sh <대본 목록> <결과 폴더> [입력 횟수=120] [:화면]` — 대본을 하나씩 `AI5_REDIRECT_MES="main.mes=<대본>"`으로 바로 시작 → 무작위 클릭·방향키·Enter 120번 → 로그의 error/fatal/abort/assert 개수와 종료 코드 기록(`result.txt`). 3개 가상 화면(:5 :6 :7)에서 3묶음 병렬. 목록은 `/tmp/k2w/dis/*.MES.txt`에서 뽑음(**1015개**, 인계문서 앞부분의 1016은 1개 차이 — 원인 미확인).
 - 결과: **1015개 전부 오류 로그 0, 충돌 0.** 반복 경고(대본마다 1번)는 3종뿐: `mwaku.gcc not found`(노노무라 공용 대사창 틀 읽기 — 2008은 안 씀, 무해로 추정), `System.function[2](4,0) not implemented`(커서 관련으로 추정, 무시), `Util[2](2,64) not implemented`(의미 미확인 — 화면 이상 보이면 확인).
 - 첫 시험에서 일찍 끝난 대본 9개(A_TALK71 B_DATE7 B_END B_TALK00 H_TIME I_TALK30 SCENE_F14 SCENE_F_H03 SCENE_G13)는 따로 다시 돌리니 모두 끝까지 살아 있었음(처음 것은 워커를 재시작하며 게임을 강제 종료한 탓으로 추정). result.txt에는 처음 기록(alive=0)이 남아 있음.
