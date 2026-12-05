@@ -42,7 +42,10 @@ void k8_title_menu(struct param_list *params);
 void k8_util_mesw(struct param_list *params);
 void k8_util_map(struct param_list *params);
 void k8_mesw_update(void);
+void k8_stmt_menu_group(void);
+void k8_stmt_defmenu(void);
 void nonomura_set_save_dir(const char *dir);
+void nonomura_set_flag_size(unsigned size);
 void nonomura_set_ax_surface(unsigned i);
 void nonomura_use_kakyuusei2008_options(void);
 void nonomura_read_save_file(const char *fmt, unsigned no, uint8_t *buf, size_t size);
@@ -104,6 +107,7 @@ static void kakyuusei2008_mem_init(void)
 {
 	nonomura_set_layout(0x2000, 0x24a0, 0x4000);
 	nonomura_set_save_dir("ELFIMAGE/save");
+	nonomura_set_flag_size(FLAG_SIZE);
 	nonomura_set_ax_surface(8);
 	nonomura_use_kakyuusei2008_options();
 	nonomura_mem_init_fn();
@@ -177,6 +181,9 @@ static void kakyuusei2008_register(void)
 	g->sys[4] = kakyuusei2008_savedata;
 	for (unsigned i = 0; i < GAME_MAX_UTIL; i++)
 		g->util[i] = kakyuusei2008_util;
+	// menu groups: OP_0x1B(n) starts list n, defmenu adds to it
+	g->stmt_op[0x1b] = k8_stmt_menu_group;
+	g->stmt_op[0x10] = k8_stmt_defmenu;
 
 	// the animation sheets (*AN.MMO, up to 2016x864 / 640x1800), the title
 	// menu parts (menu.mmo 672x1024) and the name entry parts are bigger

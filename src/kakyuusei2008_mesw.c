@@ -12,6 +12,7 @@
 #include <SDL.h>
 
 #include "nulib.h"
+#include "nulib/little_endian.h"
 #include "ai5/cg.h"
 #include "ai5/mes.h"
 
@@ -81,6 +82,10 @@ static struct {
 	bool dirty;
 	uint16_t last_date, last_time, last_money, last_wd;
 } mw;
+
+static void sel_draw_tabs(SDL_Surface *ov);
+static void sel_draw_highlight(SDL_Surface *ov);
+static bool sel_is_active(void);
 
 static SDL_Surface *cg_surface(const char *name)
 {
@@ -206,8 +211,16 @@ static void mw_redraw(void)
 	SDL_FillRect(ov, NULL, SDL_MapRGBA(ov->format, 0, 0, 0, 0));
 	bool any = false;
 	if (mw.window && !mw.hidden) {
+		bool sel_on = sel_is_active();
+		if (sel_on)
+			sel_draw_tabs(ov);
 		blit_blend(mw.frame, 0, 104, 608, 104, ov, 16, 280);
-		nonomura_overlay_blend(ov, TEXT_SURFACE, 34, 316, 544, 60, 34, 316);
+		if (sel_on) {
+			nonomura_overlay_blend(ov, TEXT_SURFACE, 26, 314, 0x23c + 8, 60, 26, 314);
+			sel_draw_highlight(ov);
+		} else {
+			nonomura_overlay_blend(ov, TEXT_SURFACE, 34, 316, 544, 60, 34, 316);
+		}
 		if (memory_raw[0x80 + 2809]) {
 			blit_blend(mw.frame, 0, 0, 608, 104, ov, 16, 16);
 			if (mw.face) {
@@ -392,79 +405,374 @@ static void new_page(void)
 }
 
 /*
- * Util(1,21,0) with menu entries (defmenu): the choice list. The original
- * list (CMesWnd's select object, IMesWndSelect) was not identified; this
- * shows the entries as text rows over the picture (up to 17 entries in the
- * scripts), highlights the one under the cursor and returns its number + 1
- * in var16[18] (sub 40 of LIBLARY).
+ * Menu groups. OP_0x1B(n) (AI5WIN.exe 0x41a220) empties list n and makes it
+ * the current one; defmenu adds its entry to the current list. Util(1,21,n)
+ * shows list n: the story scripts define a main list (0) and one list per
+ * entry that opens a second level, e.g. the player's room: group 0 entry 5
+ * "other commands" -> sub 40 of LIBLARY calls Util(1,21,6) for group 6
+ * (calendar, save, load, ...).
  */
+#define NR_GROUPS 101
+#define GROUP_MAX 64
 
-static void choice_draw(unsigned n, char (*txt)[256], int hover)
+static struct {
+	unsigned n;
+	uint16_t no[GROUP_MAX];
+	uint32_t addr[GROUP_MAX];
+} groups[NR_GROUPS];
+static unsigned cur_group;
+
+void k8_stmt_menu_group(void)
 {
-	int h = n * CH_ROW + 16, y0 = (400 - h) / 2, x0 = (640 - CH_W) / 2;
-	nonomura_ms_begin(false);
-	nonomura_ms_rect(x0, y0, CH_W, h, 16, 24, 56);
-	nonomura_ms_rect(x0, y0, CH_W, 2, 80, 190, 255);
-	nonomura_ms_rect(x0, y0 + h - 2, CH_W, 2, 80, 190, 255);
-	if (hover >= 0)
-		nonomura_ms_rect(x0 + 6, y0 + 8 + hover * CH_ROW, CH_W - 12, CH_ROW, 60, 110, 190);
-	for (unsigned i = 0; i < n; i++)
-		nonomura_ms_text(x0 + 16, y0 + 9 + i * CH_ROW, txt[i]);
-	nonomura_ms_flush();
+	struct param_list params = {0};
+	game->vm.read_params(&params);
+	unsigned g = vm_expr_param(&params, 0);
+	if (g >= NR_GROUPS) {
+		WARNING("kakyuusei2008: menu group %u", g);
+		g = 0;
+	}
+	cur_group = g;
+	groups[g].n = 0;
 }
 
-static void choose(void)
+void k8_stmt_defmenu(void)
 {
-	unsigned n = menu_count_entries();
-	char txt[17][256];
-	if (n > 17)
-		n = 17;
-	for (unsigned i = 0; i < n; i++) {
-		char *raw = mem_get_cstring(memory.menu_entry_addresses[i] + 1);
-		string u = ai5_cstring_to_utf8(raw ? raw : "", 0);
-		snprintf(txt[i], sizeof(txt[i]), "%s", u);
-		string_free(u);
-	}
-	if (getenv("K8_DEBUG_MES"))
-		NOTICE("choice list: %u entries, first \"%s\"", n, n ? txt[0] : "");
-	int h = n * CH_ROW + 16, y0 = (400 - h) / 2, x0 = (640 - CH_W) / 2;
-	int hover = -1, shown = -2;
-	input_wait_until_up(INPUT_ACTIVATE);
-	while (true) {
-		unsigned cx, cy;
-		cursor_get_pos(&cx, &cy);
-		int hv = -1;
-		if ((int)cx >= x0 && (int)cx < x0 + CH_W && (int)cy >= y0 + 8
-				&& (int)cy < y0 + 8 + (int)n * CH_ROW)
-			hv = (cy - y0 - 8) / CH_ROW;
-		if (hv >= 0)
-			hover = hv;
-		if (input_down(INPUT_UP) || input_down(INPUT_DOWN)) {
-			bool up = input_down(INPUT_UP);
-			input_wait_until_up(up ? INPUT_UP : INPUT_DOWN);
-			if (up)
-				hover = hover <= 0 ? n - 1 : hover - 1;
-			else
-				hover = hover < 0 || hover >= (int)n - 1 ? 0 : hover + 1;
-			cursor_set_pos(x0 + CH_W / 2, y0 + 8 + hover * CH_ROW + CH_ROW / 2);
+	struct param_list params = {0};
+	game->vm.read_params(&params);
+	uint32_t addr = le_get32(vm.ip.code, vm.ip.ptr);
+	vm.ip.ptr += 4;
+	unsigned no = vm_expr_param(&params, 0);
+	if (addr != vm.ip.ptr + 1) {
+		unsigned g = cur_group;
+		if (groups[g].n < GROUP_MAX) {
+			uint8_t *ip = vm.ip.code + vm.ip.ptr;
+			groups[g].no[groups[g].n] = no;
+			groups[g].addr[groups[g].n] = ip - memory_raw;
+			groups[g].n++;
+		} else {
+			WARNING("kakyuusei2008: too many entries in menu group %u", g);
 		}
-		if (hover != shown) {
-			choice_draw(n, txt, hover);
-			shown = hover;
+	}
+	vm.ip.ptr = addr;
+}
+
+/*
+ * The select in the message window, class CAdvSelect (AI5WIN.exe ctor
+ * 0x401230, layout 0x4013c0, init 0x4017e0, mouse 0x401ac0, click 0x401c70,
+ * cancel 0x401de0, keys 0x401e20, rows 0x401f90, highlight 0x401610). One
+ * object for three kinds (0x4342d0 modes 1 / 3 / 4):
+ *   0 choice   Util(1,21,group): the entries of a menu group, result entry
+ *              number + 1; can be cancelled (result 0) only when group != 0
+ *   1 save     Util(1,22): six save slots, result slot or 0xffff (cancel)
+ *   2 load     Util(1,23): the same, only slots with a record can be picked
+ * Three rows of 20 pixels at (16,280) + (0x12, 0x22), 572 wide, in the text
+ * surface; the row under the cursor is shown inverted. Scrolling: tabs above
+ * and below the window (frame.mmo (0,240) / (224,240) 224x24 at
+ * (208,288) / (208,376), drawn under the window frame, only when there is
+ * more to see; the red triangle (512,240) / (544,240) at x 304 while
+ * pressed), the wheel, or Up / Down at the first / last row.
+ * A save slot row is the text of the EXE (Korean release, CP949):
+ * "○데이터 없음" or "●　３월　１일　토요일　ＰＭ　３시３０분" from
+ * System.var16[150 + 3 * slot ...] (month*100+day, hour*100+minute, weekday).
+ */
+#define SEL_X    16
+#define SEL_Y    280
+#define SEL_ROWS 3
+#define ROW_H    20
+#define ROW_X    (SEL_X + 0x12)
+#define ROW_W    0x23c
+#define ROW_Y(r) (SEL_Y + 0x22 + (r) * ROW_H)
+#define TAB_X    (SEL_X + 0xc0)
+#define TAB_W    0xe0
+#define TAB_H    0x18
+#define TAB_UP_Y (SEL_Y + 8)
+#define TAB_DN_Y (SEL_Y + 0x60)
+#define TRI_X    (SEL_X + 0x120)
+
+enum { SEL_CHOICE, SEL_SAVE, SEL_LOAD };
+
+static struct {
+	bool active;
+	int type;
+	unsigned group, count, scroll;
+	int hover;  // row 0-2, 10 = up tab, 11 = down tab, -1 none
+	int press;  // 1 up, 2 down: red triangle
+} sel;
+
+static void sel_slot_text(unsigned slot, char *out)
+{
+	static const uint8_t none[] = "\xa1\xdb\xb5\xa5\xc0\xcc\xc5\xcd \xbe\xf8\xc0\xbd";
+	static const uint8_t tmpl[] = "\xa1\xdc\xa1\xa1\xa3\xb0\xbf\xf9\xa1\xa1\xa3\xb0\xc0\xcf\xa1\xa1"
+		"\xa3\xbf\xbf\xe4\xc0\xcf\xa1\xa1\xa3\xc1\xa3\xcd\xa1\xa1\xa3\xb0\xbd\xc3\xa3\xb0"
+		"\xa3\xb0\xba\xd0";
+	static const uint8_t wdays[] = "\xc0\xcf\xbf\xf9\xc8\xad\xbc\xf6\xb8\xf1\xb1\xdd\xc5\xe4";
+	unsigned md = mem_get_sysvar16(150 + slot * 3);
+	unsigned hm = mem_get_sysvar16(151 + slot * 3);
+	unsigned wd = mem_get_sysvar16(152 + slot * 3) % 7;
+	unsigned month = md / 100, day = md % 100, hour = hm / 100, min = hm % 100;
+	if (!day) {
+		strcpy(out, (const char*)none);
+		return;
+	}
+	uint8_t *o = (uint8_t*)out;
+	memcpy(o, tmpl, sizeof(tmpl));
+#define DIGIT(at, d) do { o[at] = 0xa3; o[(at) + 1] = 0xb0 + ((d) % 10); } while (0)
+	if (month > 12)
+		month -= 12;
+	if (month > 9)
+		DIGIT(2, 1);
+	DIGIT(4, month);
+	if (day > 9)
+		DIGIT(8, day / 10);
+	DIGIT(10, day);
+	o[16] = wdays[wd * 2];
+	o[17] = wdays[wd * 2 + 1];
+	if (hour > 11) {
+		o[24] = 0xa3;
+		o[25] = 0xd0;
+	}
+	if (hour > 12)
+		hour -= 12;
+	if (hour > 9)
+		DIGIT(28, hour / 10);
+	DIGIT(30, hour);
+	if (min > 9)
+		DIGIT(34, min / 10);
+	DIGIT(36, min);
+#undef DIGIT
+}
+
+void nonomura_draw_text_plain(const char *text);
+
+// AI5WIN.exe 0x401f90: the three rows into the text surface
+static void sel_draw_rows(void)
+{
+	uint16_t dst = mem_get_sysvar16(mes_sysvar16_dst_surface);
+	uint16_t sx = mem_get_sysvar16(mes_sysvar16_text_start_x);
+	uint16_t ex = mem_get_sysvar16(mes_sysvar16_text_end_x);
+	int tx = SEL_X + 10 + (mem_get_sysvar16(mes_sysvar16_char_space) >> 1);
+	mem_set_sysvar16(mes_sysvar16_dst_surface, TEXT_SURFACE);
+	mem_set_sysvar16(mes_sysvar16_text_start_x, tx);
+	mem_set_sysvar16(mes_sysvar16_text_end_x, SEL_X + 10 + ROW_W);
+	for (unsigned r = 0; r < SEL_ROWS; r++) {
+		nonomura_alpha_clear(TEXT_SURFACE, SEL_X + 10, ROW_Y(r), ROW_W, ROW_H);
+		unsigned i = sel.scroll + r;
+		if (i >= sel.count)
+			continue;
+		char buf[256];
+		if (sel.type == SEL_CHOICE) {
+			char *raw = mem_get_cstring(groups[sel.group].addr[i] + 1);
+			snprintf(buf, sizeof(buf), "%s", raw ? raw : "");
+		} else {
+			sel_slot_text(i, buf);
+		}
+		mem_set_sysvar16(mes_sysvar16_text_cursor_x, tx);
+		mem_set_sysvar16(mes_sysvar16_text_cursor_y, ROW_Y(r));
+		nonomura_draw_text_plain(buf);
+	}
+	mem_set_sysvar16(mes_sysvar16_dst_surface, dst);
+	mem_set_sysvar16(mes_sysvar16_text_start_x, sx);
+	mem_set_sysvar16(mes_sysvar16_text_end_x, ex);
+	mw.dirty = true;
+}
+
+static bool sel_is_active(void) { return sel.active; }
+static bool sel_can_up(void) { return sel.scroll > 0; }
+static bool sel_can_down(void) { return (int)sel.scroll < (int)sel.count - SEL_ROWS; }
+
+// tabs: drawn before (under) the window frame
+static void sel_draw_tabs(SDL_Surface *ov)
+{
+	if (sel_can_up())
+		blit_blend(mw.frame, 0, 240, TAB_W, TAB_H, ov, TAB_X, TAB_UP_Y);
+	if (sel_can_down())
+		blit_blend(mw.frame, TAB_W, 240, TAB_W, TAB_H, ov, TAB_X, TAB_DN_Y);
+	if (sel.press == 1 && sel_can_up())
+		blit_blend(mw.frame, 0x200, 240, 32, TAB_H, ov, TRI_X, TAB_UP_Y);
+	if (sel.press == 2 && sel_can_down())
+		blit_blend(mw.frame, 0x220, 240, 32, TAB_H, ov, TRI_X, TAB_DN_Y);
+}
+
+// AI5WIN.exe 0x401610 / 0x425d60: the row under the cursor is the text
+// surface band drawn inverted and opaque: a white bar with dark letters
+uint8_t *nonomura_alpha_plane(unsigned i);
+static void sel_draw_highlight(SDL_Surface *ov)
+{
+	if (sel.hover < 0 || sel.hover >= SEL_ROWS || sel.scroll + sel.hover >= sel.count)
+		return;
+	SDL_Surface *ts = gfx_get_surface(TEXT_SURFACE);
+	uint8_t *alpha = nonomura_alpha_plane(TEXT_SURFACE);
+	int y0 = ROW_Y(sel.hover);
+	SDL_LockSurface(ov);
+	SDL_LockSurface(ts);
+	// the bar is 19 pixels high (compared with the original)
+	for (int y = y0; y < y0 + ROW_H - 1 && y < ov->h && y < ts->h; y++) {
+		uint32_t *p = (uint32_t*)((uint8_t*)ov->pixels + y * ov->pitch);
+		uint8_t *tp = (uint8_t*)ts->pixels + y * ts->pitch;
+		for (int x = ROW_X; x < ROW_X + ROW_W && x < ov->w && x < ts->w; x++) {
+			uint8_t r = 0, g = 0, b = 0;
+			if (alpha && alpha[y * ts->w + x]) {
+				uint32_t px = 0;
+				memcpy(&px, tp + x * ts->format->BytesPerPixel, ts->format->BytesPerPixel);
+				SDL_GetRGB(px, ts->format, &r, &g, &b);
+			}
+			p[x] = SDL_MapRGBA(ov->format, 255 - r, 255 - g, 255 - b, 255);
+		}
+	}
+	SDL_UnlockSurface(ts);
+	SDL_UnlockSurface(ov);
+}
+
+static int sel_hit(void)
+{
+	unsigned x, y;
+	cursor_get_pos(&x, &y);
+	if ((int)x >= ROW_X && (int)x < ROW_X + ROW_W && (int)y >= ROW_Y(0)
+			&& (int)y < ROW_Y(SEL_ROWS)) {
+		int r = (y - ROW_Y(0)) / ROW_H;
+		return sel.scroll + r < sel.count ? r : -1;
+	}
+	if ((int)x >= TAB_X && (int)x < TAB_X + TAB_W) {
+		if (sel_can_up() && (int)y >= TAB_UP_Y && (int)y < TAB_UP_Y + TAB_H)
+			return 10;
+		if (sel_can_down() && (int)y >= TAB_DN_Y && (int)y < TAB_DN_Y + TAB_H)
+			return 11;
+	}
+	return -1;
+}
+
+static void sel_set_hover(int h)
+{
+	if (h != sel.hover) {
+		sel.hover = h;
+		mw.dirty = true;
+	}
+}
+
+static void sel_scroll(int d, int press)
+{
+	int s = (int)sel.scroll + d;
+	if (s < 0 || s > (int)sel.count - SEL_ROWS)
+		return;
+	sel.scroll = s;
+	sel.press = press;
+	sel_draw_rows();
+	k8_mesw_update();
+	if (press) {
+		vm_peek();
+		vm_delay(80);
+		sel.press = 0;
+		mw.dirty = true;
+	}
+}
+
+static void sel_cursor_to_row(int r)
+{
+	cursor_set_pos(ROW_X + 40, ROW_Y(r) + ROW_H / 2);
+	sel_set_hover(r);
+}
+
+// AI5WIN.exe 0x401e20: Up / Down move the highlight, scrolling at the ends
+static void sel_key(bool up)
+{
+	int last = min((int)sel.count - (int)sel.scroll - 1, SEL_ROWS - 1);
+	int r = sel.hover >= 0 && sel.hover < SEL_ROWS ? sel.hover : -1;
+	if (up) {
+		if (r == 0 && sel_can_up()) {
+			sel_scroll(-1, 0);
+		} else {
+			r = r < 0 ? last : max(r - 1, 0);
+		}
+	} else {
+		if (r == SEL_ROWS - 1 && sel_can_down()) {
+			sel_scroll(1, 0);
+		} else {
+			r = r < 0 ? 0 : min(r + 1, last);
+		}
+	}
+	if (r >= 0)
+		sel_cursor_to_row(r);
+}
+
+static unsigned adv_select(int type, unsigned group, bool cancel_ok)
+{
+	memset(&sel, 0, sizeof(sel));
+	sel.type = type;
+	sel.group = group < NR_GROUPS ? group : 0;
+	sel.hover = -1;
+	if (type == SEL_CHOICE) {
+		sel.count = groups[sel.group].n;
+		mem_set_sysvar16(mes_sysvar16_nr_menu_entries, sel.count);
+		if (!sel.count)
+			return 0xffff;
+		if (getenv("K8_DEBUG_MES"))
+			NOTICE("choice list: group %u, %u entries", sel.group, sel.count);
+	} else {
+		sel.count = 6;
+	}
+	sel.active = true;
+	mw_init();
+	mw.window = true;
+	mw.hidden = false;
+	sel_draw_rows();
+	k8_mesw_update();
+
+	unsigned result = 0xffff;
+	input_wait_until_up(INPUT_ACTIVATE);
+	input_wait_until_up(INPUT_CANCEL);
+	cursor_set_direction(CURSOR_DIR_NONE);
+	while (true) {
+		sel_set_hover(sel_hit());
+		enum cursor_direction wheel = cursor_get_direction();
+		if (wheel != CURSOR_DIR_NONE) {
+			cursor_set_direction(CURSOR_DIR_NONE);
+			sel_scroll(wheel == CURSOR_DIR_UP ? -1 : 1, 0);
 		}
 		if (input_down(INPUT_ACTIVATE)) {
 			input_wait_until_up(INPUT_ACTIVATE);
-			if (hv >= 0) {
-				hover = hv;
+			int h = sel_hit();
+			if (h == 10) {
+				sel_scroll(-1, 1);
+			} else if (h == 11) {
+				sel_scroll(1, 2);
+			} else if (h >= 0) {
+				unsigned i = sel.scroll + h;
+				if (type == SEL_CHOICE) {
+					result = groups[sel.group].no[i] + 1;
+					break;
+				}
+				if (type == SEL_SAVE || mem_get_sysvar16(150 + i * 3)) {
+					result = i;
+					break;
+				}
+			}
+		} else if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			if (cancel_ok) {
+				result = type == SEL_CHOICE ? 0 : 0xffff;
 				break;
 			}
+			sel.active = false;
+			system_menu();
+			sel.active = true;
+			mw.dirty = true;
+		} else if (input_down(INPUT_UP)) {
+			input_wait_until_up(INPUT_UP);
+			sel_key(true);
+		} else if (input_down(INPUT_DOWN)) {
+			input_wait_until_up(INPUT_DOWN);
+			sel_key(false);
 		}
+		k8_mesw_update();
 		vm_peek();
 		vm_delay(16);
 	}
-	nonomura_ms_end();
-	mem_set_var16(18, memory.menu_entry_numbers[hover] + 1);
-	menu_reset();
+	sel.active = false;
+	sel.hover = -1;
+	mw.dirty = true;
+	if (getenv("K8_DEBUG_MES"))
+		NOTICE("select kind %d -> %u", type, result);
+	return result;
 }
 
 static const char *str_param(struct param_list *params, unsigned i)
@@ -493,22 +801,18 @@ void k8_util_mesw(struct param_list *params)
 	case 5: mw.low = on; break;
 	case 12: set_face(str_param(params, 2)); break;
 	case 21:
-		if (vm_expr_param(params, 2) != 0 && params->nr_params > 2) {
-			// confirm the choice made (sub 40): the number stays
-			mem_set_var16(18, vm_expr_param(params, 2));
-			break;
-		}
-		if (menu_count_entries()) {
-			mw.window = true;
-			mw.dirty = true;
-			k8_mesw_update();
-			choose();
-			break;
-		}
-		/* fall through: no list, a plain wait */
-	case 20:
+		// AI5WIN.exe 0x4342d0 mode 1
+		mem_set_var16(18, adv_select(SEL_CHOICE, vm_expr_param(params, 2),
+					vm_expr_param(params, 2) != 0));
+		new_page();
+		break;
 	case 22:
 	case 23:
+		// modes 3 / 4: save / load slot
+		mem_set_var16(18, adv_select(op == 22 ? SEL_SAVE : SEL_LOAD, 0, true));
+		new_page();
+		break;
+	case 20:
 		// the wait (CMesWnd's select loop, init 0x434a50) shows window B
 		mw.window = true;
 		// test: K8_DEBUG_FACE=kao14.mmo shows window A with that face

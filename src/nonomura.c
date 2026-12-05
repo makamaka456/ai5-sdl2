@@ -330,6 +330,12 @@ static void overlay_blend(SDL_Surface *ov, unsigned src, int sx, int sy, int w, 
 	SDL_UnlockSurface(s);
 }
 
+// for the games built on this file: the alpha plane of a surface (width = surface width)
+uint8_t *nonomura_alpha_plane(unsigned i)
+{
+	return alpha_get(i);
+}
+
 // for the games built on this file: clear a rectangle of a surface's alpha
 void nonomura_alpha_clear(unsigned i, int x, int y, int w, int h)
 {
@@ -1073,6 +1079,13 @@ static void draw_text_alpha(const char *text)
 	surface_changed(dst);
 }
 
+// for the games built on this file: draw text at the text cursor without
+// adding it to the backlog (lists drawn by the EXE itself)
+void nonomura_draw_text_plain(const char *text)
+{
+	draw_text_alpha(text);
+}
+
 static void bl_add_text(const char *text);
 static void nonomura_draw_text(const char *text)
 {
@@ -1392,7 +1405,13 @@ static void nonomura_voice(struct param_list *params)
  * var4[4002] == 1, set while saving by LIBLARY sub 9) redraws the screen from
  * the records (sub 29) and jumps to the save point with statement 0x18.
  */
-#define FLAG_SIZE    (VAR4_SIZE * 2) // 0x2000 (Nonomura)
+// 0x2000 (Nonomura); Kakyuusei (2008) writes 0x3000 (AI5WIN.exe 0x4432a0)
+static unsigned nn_flag_size = 0;
+#define FLAG_SIZE    (nn_flag_size ? nn_flag_size : VAR4_SIZE * 2)
+void nonomura_set_flag_size(unsigned size)
+{
+	nn_flag_size = size;
+}
 #define VAR4_START   0x80
 #define VAR4_BYTES   VAR4_SIZE
 #define SAVE16_START (SYSVAR16_OFF + 200) // sysvar16[100] (0x1180)
