@@ -172,3 +172,5 @@
 - 엔진 쪽은 이미 `--game=kakyuusei2008`·CMake 목록·`AI5_SAVE_DIR=launcher-save`(상대 경로) 동작. PC에서 심볼릭 링크 복사본(`/tmp/k2lnk`, 실행 때 게임 폴더 안 `launcher-save` 폴더 생성, 배포 `ELFIMAGE/save`의 FLAG 파일 복사) 확인.
 - **알게 된 것**: 배포본의 `ELFIMAGE/save/FLAG00~05`는 flagini로 만든 **빈 저장**(날짜 0) → 처음 실행하면 타이틀 없이 바로 이름 입력으로 감(원본도 같음). 내 시험용 저장(`gamedata/kakyuusei2/save/FLAG05`·FLAG08, 2008-08-01 날짜)은 루트 `save/`에 있고 게임이 안 읽음.
 - **안 한 것**: Android SDK가 없어 자바를 여기서 컴파일하지 못함 → 푸시 뒤 Actions 빌드로 확인. 폰 실기 검수·가상 버튼 눈 확인은 사용자 폰에서(릴리즈 전). 릴리즈 노트(`android/release-notes.md`의 "하급생 아직 실행 안 됨" 문구)와 버전 올림은 P8.
+- **CI 결과(2026-12-05)**: 첫 푸시(e0e2fee)는 Android 빌드 실패 — libai5 `src/cg/mmo.c`에 `#include <stdlib.h>`가 없어 NDK clang이 `free` 선언 오류 → 서브모듈 수정·푸시 후 e03f056에서 **Android 워크플로 성공**(APK가 `android-latest` 사전 출시에 올라감, 자바 컴파일 통과). 같은 푸시에서 별도 `Build`(PC) 워크플로는 `hanahebi.c`의 `HH_DIC_COUNT` 미선언으로 실패 중 — **12-01 b68618b부터 이미 실패하던 것**(내 변경 아님, 원인 미조사: 로컬 meson 빌드는 통과). P8 전에 원인 확인 필요.
+- 교훈: 새 libai5 파일은 NDK(clang 최신, 암시적 선언 금지)로도 확인할 것.
