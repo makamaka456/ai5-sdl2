@@ -119,6 +119,8 @@ final class AppSettings {
      * The first entry is also what the Android back key does.
      */
     private static final String ARROWS = "up|▲|||0;left|◀|||0;right|▶|||0;down|▼|||0;stick||||0";
+    // arrows shown by default (games where the player walks the town / map himself)
+    private static final String ARROWS_ON = "up|▲|||1;left|◀|||1;right|▶|||1;down|▼|||1;stick||||0";
     private static final String[][] GAME_BUTTONS = {
         { "hanahebi", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "hide|숨기기|||1;log|지난 대사|||1;shift|효과 빨리|||0;" + ARROWS },
@@ -134,7 +136,7 @@ final class AppSettings {
                 + "menu|취소|left|0.52|1;shift|효과 빨리|left|0.68|0;" + ARROWS },
         // Doukyuusei: Backspace is read by the scripts
         { "doukyuusei", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
-                + "log|지난 대사|left|0.25|1;shift|효과 빨리|left|0.45|0;" + ARROWS },
+                + "log|지난 대사|left|0.25|1;shift|효과 빨리|left|0.45|0;" + ARROWS_ON },
         // Nonomura Byouin: scripts read Ctrl (skip), Shift (faster effects),
         // Space (hide message window), Backspace (backlog); ESC / right click
         // = system menu (save, load, backlog, settings, title)
@@ -145,14 +147,14 @@ final class AppSettings {
         { "aishimai", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "log|지난 대사|left|0.25|1;shift|효과 빨리|left|0.45|0;" + ARROWS },
         { "doukyuusei2", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
-                + "shift|효과 빨리|left|0.25|0;" + ARROWS },
+                + "shift|효과 빨리|left|0.25|0;" + ARROWS_ON },
         { "kakyuusei", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
-                + "shift|효과 빨리|left|0.25|0;" + ARROWS },
+                + "shift|효과 빨리|left|0.25|0;" + ARROWS_ON },
         // Kakyuusei 2008: scripts read Enter / click (0), ESC / right click (1),
         // Shift (6, faster effects) and Ctrl (7, skip). Right click = system
         // menu (hide window, backlog, auto / skip read text, settings, title)
         { "kakyuusei2008", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
-                + "shift|효과 빨리|left|0.25|0;" + ARROWS },
+                + "shift|효과 빨리|left|0.25|0;" + ARROWS_ON },
         // YU-NO: ESC / right click = back (closes a sub menu, skips the
         // opening); the system menu is the "시스템" command, not a key.
         // Ctrl = skip, Shift = faster effects, ↑↓ = move in menus
