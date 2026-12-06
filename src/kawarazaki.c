@@ -107,7 +107,8 @@ enum {
 #define SURF_FRONT  16   // what the player currently sees
 #define SURF_NEW    17   // transition target
 #define SURF_SAVE   18   // surface 0 while a transition draws into it
-#define NR_ALL_SURFACES 19
+#define SURF_ALT_PT 19   // cg_pt.gcc: Korean buttons for the scene gallery
+#define NR_ALL_SURFACES 20
 
 #define SCREEN_W 640
 #define SCREEN_H 480
@@ -520,10 +521,18 @@ static void stmt_defproc(void)
 	vm.ip.ptr = rd32();
 }
 
+static bool kz_unwinding;
+static const uint8_t end_code[8] = { 0xff };
+
 static void stmt_call(void)
 {
 	PARAMS(params);
 	vm_call_procedure(param(&params, 0, 0));
+	// a load / return to the title inside the procedure: do not go on here
+	if (kz_unwinding) {
+		vm.ip.code = (uint8_t*)end_code;
+		vm.ip.ptr = 0;
+	}
 }
 
 static void stmt_util(void)
@@ -570,7 +579,7 @@ static void stmt_mesjmp(void)
  * Jump targets are relative to the start of the file, so the code pointer of
  * such a file points at its load address.
  */
-static bool kz_unwinding;
+static int kz_return_depth = -1; // replay exit: unwind to this call frame only
 
 static void load_mes_at(const char *name, uint32_t addr)
 {
@@ -613,6 +622,11 @@ static void stmt_mescall(void)
 	vm_load_mes(name);
 	game->vm.exec();
 
+	if (kz_unwinding && kz_return_depth == vm.mes_call_stack_ptr - 1) {
+		// leaving a replayed scene: back in the caller (SCENE.MES)
+		kz_unwinding = false;
+		kz_return_depth = -1;
+	}
 	if (kz_unwinding) {
 		// a load abandons the whole call chain
 		vm.mes_call_stack_ptr--;
@@ -1222,6 +1236,52 @@ static void dbg_sl_wait(void);
 static void system_menu(void);
 
 static bool dbg_fast; // KZ_DBG_GOTO
+static bool fade_mode;
+static bool wave_on;
+
+/*
+ * A right click while a scene (var4[160]) or an ending (var4[161]) is replayed
+ * from the galleries ends it (AI.exe 0x43f170): window hidden, screen faded
+ * to black, then back to SCENE.MES after its call / to ENDING.MES.
+ */
+static bool replay_exit(void)
+{
+	bool scene = mem_get_var4_packed(160) == 1, ending = mem_get_var4_packed(161) == 1;
+	if (!scene && !ending)
+		return false;
+	int depth = -1;
+	if (scene) {
+		for (int i = vm.mes_call_stack_ptr - 1; i >= 0; i--) {
+			if (!strcasecmp(vm.mes_call_stack[i].mes_name, "SCENE.MES")) {
+				depth = i;
+				break;
+			}
+		}
+		if (depth < 0)
+			return false;
+	}
+	msgwin_hide();
+	msgwin_clear_text();
+	wave_on = false;
+	for (unsigned k = 0; k < AX_STREAMS; k++)
+		ax[k].state = 0xff;
+	audio_voice_stop(0);
+	transition(0, 0, SCREEN_W, SCREEN_H, 0x000000, 500);
+	fade_mode = false; // (the original clears it here)
+	for (unsigned i = 0; i < 3; i++)
+		kz_fill(0, 0, SCREEN_W, SCREEN_H, i, 0);
+	if (scene) {
+		kz_return_depth = depth;
+	} else {
+		struct vm_resume_frame frame = { .ip = 0 };
+		snprintf(frame.mes_name, sizeof(frame.mes_name), "%s", "ENDING.MES");
+		vm_call_stack_set_resume(&frame, 1);
+	}
+	kz_unwinding = true;
+	vm.ip.code = (uint8_t*)end_code;
+	vm.ip.ptr = 0;
+	return true;
+}
 
 static void wait_click(void)
 {
@@ -1232,6 +1292,8 @@ static void wait_click(void)
 	while (true) {
 		if (input_down(INPUT_CANCEL)) {
 			input_wait_until_up(INPUT_CANCEL);
+			if (replay_exit())
+				return;
 			system_menu();
 			if (kz_unwinding)
 				return;
@@ -1666,8 +1728,11 @@ static bool slot_used(unsigned n)
 	return true;
 }
 
+static void open_all_restore(void);
+
 static void save_slot(unsigned n)
 {
+	open_all_restore();
 	uint8_t buf[SAVE_SIZE];
 	flag_to_buffer(buf);
 	save_write(flag_name(n), buf, SAVE_SIZE);
@@ -1687,6 +1752,7 @@ static void save_slot(unsigned n)
 
 static void flush_var4_to(unsigned n, bool merge)
 {
+	open_all_restore();
 	uint8_t buf[SAVE_SIZE];
 	if (!save_read(flag_name(n), buf, SAVE_SIZE))
 		memset(buf, 0, SAVE_SIZE);
@@ -1746,8 +1812,6 @@ static void replay_records(void);
  * the current script chain is ended (kz_unwinding) and the top level resumes at
  * the saved script (vm_resume_pop).
  */
-static const uint8_t end_code[8] = { 0xff };
-
 static bool load_slot(unsigned n)
 {
 	uint8_t buf[SAVE_SIZE];
@@ -1775,6 +1839,7 @@ static bool load_slot(unsigned n)
 	nr_glyphs = 0;
 	cur_text[0] = 0;
 	replay_records();
+	fade_mode = false;
 	present();
 	freeze();
 
@@ -1838,6 +1903,11 @@ static void dbg_sl_wait(void)
 	}
 }
 
+static bool oa_gallery;
+static bool oa_applied;
+static bool open_all(void);
+static void open_all_apply(void);
+
 static void stmt_load(void)
 {
 	PARAMS(params);
@@ -1850,8 +1920,14 @@ static void stmt_load(void)
 		break;
 	case 1:
 	case 2:
-		if (save_read(flag_name(n), buf, SAVE_SIZE))
+		if (save_read(flag_name(n), buf, SAVE_SIZE)) {
 			memcpy(memory_ptr.var4, buf + VAR4_OFF, VAR4_SIZE);
+			// the galleries' scripts reload the common flags first
+			if (oa_gallery && open_all()) {
+				oa_applied = false;
+				open_all_apply();
+			}
+		}
 		break;
 	case 3:
 		if (save_read(flag_name(n), buf, SAVE_SIZE))
@@ -2670,17 +2746,30 @@ static void util_msgwin_hide(struct param_list *params)
 }
 
 // Util 3,n: 0 fade to black, 1 cross-fade to the new screen, 2 fade to white
+/*
+ * Util 3 (AI.exe 0x435780 / 0x4355f0 / 0x435870). 0 and 2 fade the screen to
+ * black / white and stop the animations; the screen then stays as it is (the
+ * original shows a copy) until 3, 1 brings in the picture of surface 0. 3, 1
+ * without such a fade blends surface 1 over surface 0 instead (the galleries
+ * prepare their page in surface 1 this way).
+ */
+static bool fade_mode;
+
 static void util_fade(struct param_list *params)
 {
 	switch (param(params, 1, 1)) {
 	case 0:
-		transition(0, 0, SCREEN_W, SCREEN_H, 0x000000, 500);
-		break;
 	case 2:
-		transition(0, 0, SCREEN_W, SCREEN_H, 0xffffff, 500);
+		for (unsigned k = 0; k < AX_STREAMS; k++)
+			ax[k].state = 0xff;
+		transition(0, 0, SCREEN_W, SCREEN_H, param(params, 1, 1) ? 0xffffff : 0x000000, 500);
+		fade_mode = true;
 		break;
 	default:
+		if (!fade_mode)
+			kz_copy(0, 0, SCREEN_W, SCREEN_H, 1, 0, 0, SURF_SCREEN, false);
 		transition(0, 0, SCREEN_W, SCREEN_H, -1, 500);
+		fade_mode = false;
 		break;
 	}
 }
@@ -2778,6 +2867,7 @@ static void util_mask_wipe(struct param_list *params)
 		if (d)
 			archive_data_release(d);
 		kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+		fade_mode = false;
 		return;
 	}
 	uint8_t *alpha = xcalloc(SCREEN_W, SCREEN_H);
@@ -2807,6 +2897,7 @@ static void util_mask_wipe(struct param_list *params)
 	free(alpha);
 	archive_data_release(d);
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+	fade_mode = false;
 }
 
 static void util_ignore(struct param_list *params)
@@ -2823,11 +2914,6 @@ static void util_wait_ms(struct param_list *params)
 		kz_peek();
 		vm_timer_tick(&timer, min(target - timer, 16));
 	}
-}
-
-static void util_click_wait(struct param_list *params)
-{
-	wait_click();
 }
 
 static void util_random(struct param_list *params)
@@ -2853,8 +2939,60 @@ static void util_random(struct param_list *params)
 
 struct title_item { unsigned src_y; unsigned result; };
 
+// AI5_OPEN_ALL=1 (launcher setting): every gallery entry is open
+static bool open_all(void)
+{
+	const char *v = getenv("AI5_OPEN_ALL");
+	return v && *v == '1';
+}
+
+static bool flag_on(unsigned i)
+{
+	return open_all() || mem_get_var4_packed(i) == 1;
+}
+
+/*
+ * The gallery scripts test the var4 flags themselves (which CG / scene / ending
+ * / tune is open), so with AI5_OPEN_ALL they are set while a gallery runs and
+ * put back when the title menu comes again (and before anything is saved).
+ */
+static const struct { uint16_t first, count; } oa_ranges[] = {
+	{ 130, 19 }, { 152, 1 }, { 200, 123 }, { 401, 40 }, { 1510, 14 },
+};
+static uint8_t oa_backup[19 + 1 + 123 + 40 + 14];
+static bool oa_applied;
+static bool oa_gallery; // a gallery was picked on the title menu
+
+static void open_all_apply(void)
+{
+	if (oa_applied)
+		return;
+	unsigned n = 0;
+	for (unsigned r = 0; r < ARRAY_SIZE(oa_ranges); r++) {
+		for (unsigned i = 0; i < oa_ranges[r].count; i++) {
+			oa_backup[n++] = mem_get_var4_packed(oa_ranges[r].first + i);
+			mem_set_var4_packed(oa_ranges[r].first + i, 1);
+		}
+	}
+	oa_applied = true;
+}
+
+static void open_all_restore(void)
+{
+	if (!oa_applied)
+		return;
+	unsigned n = 0;
+	for (unsigned r = 0; r < ARRAY_SIZE(oa_ranges); r++) {
+		for (unsigned i = 0; i < oa_ranges[r].count; i++)
+			mem_set_var4_packed(oa_ranges[r].first + i, oa_backup[n++]);
+	}
+	oa_applied = false;
+}
+
 static bool any_flag(unsigned first, unsigned count)
 {
+	if (open_all())
+		return true;
 	for (unsigned i = 0; i < count; i++) {
 		if (mem_get_var4_packed(first + i) == 1)
 			return true;
@@ -2892,6 +3030,8 @@ static void util_title_menu(struct param_list *params)
 		if (kz_unwinding)
 			return;
 	}
+	open_all_restore();
+	oa_gallery = false;
 	struct title_item items[6];
 	unsigned nr = 0;
 	items[nr++] = (struct title_item) { 0,     1 };   // new game
@@ -2902,7 +3042,7 @@ static void util_title_menu(struct param_list *params)
 		items[nr++] = (struct title_item) { 216, 3 }; // CG
 	if (any_flag(400, 40))
 		items[nr++] = (struct title_item) { 324, 4 }; // scene
-	if (mem_get_var4_packed(152) == 1)
+	if (flag_on(152))
 		items[nr++] = (struct title_item) { 540, 6 }; // ending
 
 	present();
@@ -2940,9 +3080,570 @@ static void util_title_menu(struct param_list *params)
 			input_wait_until_up(INPUT_ACTIVATE);
 			title_draw_item(hover, &items[hover], 0, 255);
 			freeze();
+			if (open_all() && items[hover].result >= 3) {
+				oa_gallery = true;
+				open_all_apply();
+			}
 			set_result(items[hover].result);
 			return;
 		}
+	}
+}
+
+
+// ---- galleries (Util 41 music, 42 endings, 43 scenes, 44 CG) ----
+/*
+ * AI.exe menu classes (base loop 0x40f3d0: +0x14 every frame (hover), +0x18
+ * press, +0x1c release, +0x20 right click). Each draws its parts from a sheet
+ * the script (or the page) loaded, onto surface 0. Hit regions are inclusive
+ * rectangles. Keyboard cursor moves (+0x24..+0x30) are not done.
+ */
+struct gallery {
+	int (*hit)(int x, int y);
+	void (*hover_off)(int h);
+	void (*hover_on)(int h);
+	void (*press)(int h);
+	int (*release)(int h); // 0 stay, 1 leave, 2 stay and forget the hover
+	void (*cancel)(void);
+};
+
+static void gallery_run(const struct gallery *g)
+{
+	// (a save in a replayed scene puts the real flags back)
+	if (open_all() && oa_gallery)
+		open_all_apply();
+	int hover = -1;
+	present();
+	while (true) {
+		kz_peek();
+		vm_delay(16);
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		int h = g->hit(cx, cy);
+		if (h != hover) {
+			if (hover >= 0)
+				g->hover_off(hover);
+			hover = h;
+			if (h >= 0)
+				g->hover_on(h);
+			present();
+		}
+		if (input_down(INPUT_ACTIVATE)) {
+			hover = h;
+			if (h >= 0) {
+				g->press(h);
+				present();
+			}
+			input_wait_until_up(INPUT_ACTIVATE);
+			int r = h >= 0 ? g->release(h) : 0;
+			present();
+			if (r == 1)
+				return;
+			if (r == 2)
+				hover = -1;
+			continue;
+		}
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			g->cancel();
+			present();
+			vm_delay(16);
+			return;
+		}
+	}
+}
+
+struct grect { int x, y, w, h; };
+
+static int grect_hit(const struct grect *r, int n, int x, int y)
+{
+	for (int i = 0; i < n; i++) {
+		if (x >= r[i].x && x <= r[i].x + r[i].w && y >= r[i].y && y <= r[i].y + r[i].h)
+			return i;
+	}
+	return -1;
+}
+
+static void gpart(unsigned sheet, int sx, int sy, int w, int h, int dx, int dy, bool masked)
+{
+	kz_copy(sx, sy, w, h, sheet, dx, dy, SURF_SCREEN, masked);
+}
+
+// fade the page prepared in surface 1 in (or just show it)
+static void gallery_show_page(bool fade)
+{
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, 1, 0, 0, SURF_SCREEN, false);
+	if (fade && !ini_int("SYSTEM", "bViewSkip", 0))
+		transition(0, 0, SCREEN_W, SCREEN_H, -1, 300);
+	else
+		present();
+}
+
+// -- Util 41: music (0x448710, sheet soundk_pt.gcc in surface 7) --
+#define MUS_N 14
+#define MUS_STOP 14
+#define MUS_BACK 15
+static const struct grect mus_rect[16] = {
+	{ 64, 36, 244, 40 }, { 332, 36, 244, 40 }, { 64, 88, 244, 40 }, { 332, 88, 244, 40 },
+	{ 64, 140, 244, 40 }, { 332, 140, 244, 40 }, { 64, 192, 244, 40 }, { 332, 192, 244, 40 },
+	{ 64, 244, 244, 40 }, { 332, 244, 244, 40 }, { 64, 296, 244, 40 }, { 332, 296, 244, 40 },
+	{ 64, 348, 244, 40 }, { 332, 348, 244, 40 }, { 62, 418, 128, 28 }, { 450, 418, 128, 28 },
+};
+static const char *const mus_file[MUS_N] = {
+	"yokan.wav", "yokan2.wav", "yokan3.wav", "hallf.wav", "h1.wav", "h2.wav", "inbi1.wav",
+	"kyofu.wav", "niwa2.wav", "misako.wav", "last.wav", "dead.wav", "gemend.wav", "or.wav",
+};
+static int mus_playing = -1;
+
+static int mus_hit(int x, int y) { return grect_hit(mus_rect, 16, x, y); }
+
+// state 0 normal, 1 hover, 2 pressed / playing, 3 off
+static void mus_draw(int k, int state)
+{
+	const struct grect *r = &mus_rect[k];
+	if (k < MUS_N)
+		gpart(7, 244 * (k % 2), 160 * (k / 2) + 40 * state, 244, 40, r->x, r->y, true);
+	else
+		gpart(7, 128 * state, k == MUS_STOP ? 0x460 : 0x47c, 128, 28, r->x, r->y, true);
+}
+
+static bool mus_active(int k)
+{
+	if (k == MUS_STOP)
+		return mus_playing >= 0;
+	if (k == MUS_BACK)
+		return true;
+	return flag_on(1510 + k) && k != mus_playing;
+}
+
+static void mus_hover_off(int k) { if (mus_active(k)) mus_draw(k, 0); }
+static void mus_hover_on(int k) { if (mus_active(k)) mus_draw(k, 1); }
+static void mus_press(int k) { if (mus_active(k)) mus_draw(k, 2); }
+
+static int mus_release(int k)
+{
+	if (k == MUS_BACK) {
+		mus_draw(k, 0);
+		return 1;
+	}
+	if (k == MUS_STOP) {
+		if (mus_playing < 0)
+			return 0;
+		mus_draw(MUS_STOP, 3);
+		mus_draw(mus_playing, 0);
+		mus_playing = -1;
+		audio_stop(AUDIO_CH_BGM);
+		return 0;
+	}
+	if (!flag_on(1510 + k))
+		return 0;
+	if (mus_playing >= 0 && mus_playing != k)
+		mus_draw(mus_playing, 0);
+	mus_draw(MUS_STOP, 0);
+	mus_draw(k, 2);
+	mus_playing = k;
+	play_bgm_named(mus_file[k]);
+	return 0;
+}
+
+static void mus_cancel(void)
+{
+	mus_draw(MUS_BACK, 2);
+}
+
+static void util_music(struct param_list *params)
+{
+	mus_playing = -1;
+	static const struct gallery g = { mus_hit, mus_hover_off, mus_hover_on, mus_press,
+		mus_release, mus_cancel };
+	gallery_run(&g);
+}
+
+// -- Util 42: endings (0x449170, sheet edk_pt.gcc in surface 8) --
+#define END_N 19
+#define END_BACK 19
+static const struct grect end_hit_rect[20] = {
+	{ 80, 24, 112, 92 }, { 200, 24, 112, 92 }, { 320, 24, 112, 92 }, { 440, 24, 112, 92 },
+	{ 24, 116, 112, 92 }, { 144, 116, 112, 92 }, { 264, 116, 112, 92 }, { 384, 116, 112, 92 },
+	{ 504, 116, 112, 92 }, { 24, 208, 112, 92 }, { 144, 208, 112, 92 }, { 264, 208, 112, 92 },
+	{ 384, 208, 112, 92 }, { 504, 208, 112, 92 }, { 24, 300, 112, 92 }, { 144, 300, 112, 92 },
+	{ 264, 300, 112, 92 }, { 384, 300, 112, 92 }, { 504, 300, 112, 92 }, { 256, 416, 128, 32 },
+};
+
+static int end_hit(int x, int y) { return grect_hit(end_hit_rect, 20, x, y); }
+
+// the label under the picture: state 0 normal, 1 hover, 2 pressed
+static void end_draw(int k, int state)
+{
+	if (k == END_BACK) {
+		gpart(8, 128 * state, 0, 128, 32, 256, 416, true);
+		return;
+	}
+	int dx, dy, sx, sy;
+	if (k < 4) {
+		dx = 88 + 120 * k; dy = 92; sx = 96 * k; sy = 32;
+	} else {
+		int i = k - 4;
+		dx = 32 + 120 * (i % 5); dy = 184 + 92 * (i / 5); sx = 96 * (i % 5); sy = 128 + 96 * (i / 5);
+	}
+	gpart(8, sx, sy + 24 * state, 96, 24, dx, dy, true);
+}
+
+static bool end_active(int k) { return k == END_BACK || flag_on(130 + k); }
+static void end_hover_off(int k) { if (end_active(k)) end_draw(k, 0); }
+static void end_hover_on(int k) { if (end_active(k)) end_draw(k, 1); }
+static void end_press(int k) { if (end_active(k)) end_draw(k, 2); }
+
+static int end_release(int k)
+{
+	if (!end_active(k))
+		return 0;
+	end_draw(k, 0);
+	mem_set_var32(18, k == END_BACK ? 0 : k + 1);
+	return 1;
+}
+
+static void end_cancel(void)
+{
+	end_draw(END_BACK, 2);
+	mem_set_var32(18, 0);
+}
+
+static void util_endings(struct param_list *params)
+{
+	static const struct gallery g = { end_hit, end_hover_off, end_hover_on, end_press,
+		end_release, end_cancel };
+	gallery_run(&g);
+}
+
+// -- Util 43: scenes (0x44af40, sheet sc_ptNN.gcc in surface 8, sc_ani.ax) --
+#define SC_N 5
+#define SC_PREV 0x14
+#define SC_NEXT 0x15
+#define SC_BACK 0x16
+static const int sc_src[SC_N][2] = { { 896, 0 }, { 336, 384 }, { 896, 384 }, { 336, 768 }, { 896, 768 } };
+static const int sc_src_pressed[SC_N][2] = { { 1008, 0 }, { 448, 384 }, { 1008, 384 }, { 448, 768 }, { 1008, 768 } };
+static int sc_page;
+static unsigned sc_btn_sheet = 8;
+
+static int sc_hit(int x, int y)
+{
+	static const struct grect r[8] = {
+		{ 24, 24, 112, 384 }, { 144, 24, 112, 384 }, { 264, 24, 112, 384 }, { 384, 24, 112, 384 },
+		{ 504, 24, 112, 384 }, { 64, 432, 80, 24 }, { 228, 432, 80, 24 }, { 452, 432, 124, 24 },
+	};
+	int i = grect_hit(r, 8, x, y);
+	return i < SC_N ? i : SC_PREV + (i - SC_N);
+}
+
+static bool sc_open(int k) { return flag_on(401 + sc_page * 5 + k); }
+
+// buttons: state 0 normal, 1 hover, 2 pressed, 3 off (Korean text from cg_pt.gcc)
+static void sc_button(int b, int state)
+{
+	static const int x[3] = { 0x40, 0xe4, 0x1c4 }, sx[3] = { 0, 0x50, 0xa0 }, w[3] = { 0x50, 0x50, 0x7c };
+	int i = b - SC_PREV;
+	gpart(sc_btn_sheet, sx[i], 0x18 * state, w[i], 0x18, x[i], 0x1b0, false);
+}
+
+static bool sc_btn_active(int b)
+{
+	return (b == SC_PREV && sc_page > 0) || (b == SC_NEXT && sc_page < 7) || b == SC_BACK;
+}
+
+static void sc_anim_stop(int k)
+{
+	// AI.exe: stream (0, k) stops at its next wait, then the picture is redrawn
+	if (k >= AX_STREAMS || ax[k].state == 0xff)
+		return;
+	ax[k].state = 1;
+	unsigned guard = 0;
+	while (ax[k].state != 0xff && guard++ < 2000) {
+		ax_update(false);
+		vm_peek();
+		vm_delay(4);
+	}
+	ax[k].state = 0xff;
+}
+
+static void sc_draw_page(bool fade)
+{
+	char name[24];
+	snprintf(name, sizeof(name), "sc_pt%02d.gcc", sc_page + 1);
+	load_cg_surface(name, 8);
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, 2, 0, 0, 1, false);
+	for (int k = 0; k < SC_N; k++) {
+		int sx = 0x1c0, sy = 0;
+		if (sc_open(k)) {
+			sx = sc_src[k][0];
+			sy = sc_src[k][1];
+		}
+		kz_copy(sx, sy, 0x70, 0x180, 8, 24 + 120 * k, 24, 1, false);
+	}
+	kz_copy(sc_page * 16, 0x60, 16, 24, sc_btn_sheet, 0xa4, 0x1b0, 1, false);
+	// the original only draws the off buttons; the background's own buttons
+	// are the Korean ones, so in Korean mode all three are drawn
+	for (int b = SC_PREV; b <= SC_BACK; b++) {
+		if (!sc_btn_active(b))
+			kz_copy(b == SC_PREV ? 0 : 0x50, 0x48, 0x50, 0x18, sc_btn_sheet,
+					b == SC_PREV ? 0x40 : 0xe4, 0x1b0, 1, false);
+		else if (sc_btn_sheet == SURF_ALT_PT)
+			kz_copy(b == SC_PREV ? 0 : b == SC_NEXT ? 0x50 : 0xa0, 0,
+					b == SC_BACK ? 0x7c : 0x50, 0x18, sc_btn_sheet,
+					b == SC_PREV ? 0x40 : b == SC_NEXT ? 0xe4 : 0x1c4, 0x1b0, 1, false);
+	}
+	gallery_show_page(fade);
+}
+
+static void sc_hover_off(int h)
+{
+	if (h >= SC_PREV) {
+		if (sc_btn_active(h))
+			sc_button(h, 0);
+	} else if (sc_open(h)) {
+		sc_anim_stop(h);
+		gpart(8, sc_src[h][0], sc_src[h][1], 0x70, 0x180, 24 + 120 * h, 24, false);
+	}
+}
+
+static void sc_hover_on(int h)
+{
+	if (h >= SC_PREV) {
+		if (sc_btn_active(h))
+			sc_button(h, 1);
+	} else if (sc_open(h)) {
+		ax_start(0, h, 0);
+	}
+}
+
+static void sc_press(int h)
+{
+	if (h >= SC_PREV) {
+		if (sc_btn_active(h))
+			sc_button(h, 2);
+	} else if (sc_open(h)) {
+		sc_anim_stop(h);
+		gpart(8, sc_src_pressed[h][0], sc_src_pressed[h][1], 0x70, 0x180, 24 + 120 * h, 24, true);
+	}
+}
+
+static int sc_release(int h)
+{
+	if (h == SC_PREV || h == SC_NEXT) {
+		if (!sc_btn_active(h))
+			return 0;
+		sc_button(h, 0);
+		sc_page += h == SC_PREV ? -1 : 1;
+		sc_draw_page(false);
+		return 2;
+	}
+	if (h == SC_BACK) {
+		sc_button(h, 1);
+		mem_set_var32(18, 0);
+		mem_set_var32(20, 8);
+		return 1;
+	}
+	if (!sc_open(h))
+		return 0;
+	sc_anim_stop(h);
+	gpart(8, sc_src[h][0], sc_src[h][1], 0x70, 0x180, 24 + 120 * h, 24, true);
+	mem_set_var32(18, h + 1);
+	mem_set_var32(20, sc_page);
+	return 1;
+}
+
+static void sc_cancel(void)
+{
+	sc_button(SC_BACK, 2);
+	mem_set_var32(18, 0);
+	mem_set_var32(20, 8);
+}
+
+static void util_scenes(struct param_list *params)
+{
+	sc_page = mem_get_var32(20);
+	if (sc_page < 0 || sc_page > 7)
+		sc_page = 0;
+	sc_btn_sheet = 8;
+	if (text_encoding_is_cp949()) {
+		// sc_pt*.gcc kept the Japanese buttons; cg_pt.gcc has the same layout in Korean
+		load_cg_surface("cg_pt.gcc", SURF_ALT_PT);
+		sc_btn_sheet = SURF_ALT_PT;
+	}
+	sc_draw_page(true);
+	static const struct gallery g = { sc_hit, sc_hover_off, sc_hover_on, sc_press,
+		sc_release, sc_cancel };
+	gallery_run(&g);
+	for (unsigned k = 0; k < AX_STREAMS; k++)
+		ax[k].state = 0xff;
+}
+
+// -- Util 44: CG (0x449ea0; thumbnails cg_tmNN.gcc in surface 3, parts cg_pt.gcc in 8) --
+#define CG_PREV 0x14
+#define CG_NEXT 0x15
+#define CG_ALL  0x16
+#define CG_BACK 0x17
+static const uint16_t cg_flag[8 * 16] = {
+	200, 201, 202, 203, 204, 205, 206, 321, 207, 208, 209, 210, 211, 212, 213, 214,
+	215, 216, 217, 218, 219, 220, 221, 322, 222, 223, 224, 225, 226, 227, 228, 229,
+	230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240, 241, 242, 243, 244, 245,
+	246, 247, 248, 249, 250, 251, 252, 253, 254, 255, 256, 257, 258, 259, 260, 261,
+	262, 263, 264, 265, 266, 267, 268, 269, 270, 271, 272, 273, 274, 275, 276, 277,
+	278, 279, 280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 293,
+	294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306, 307, 308, 309,
+	310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 320, 0, 0, 0, 0, 0,
+};
+static int cg_page;
+
+static int cg_count(void) { return cg_page == 7 ? 11 : 16; }
+static bool cg_open(int k) { return k < cg_count() && flag_on(cg_flag[cg_page * 16 + k]); }
+static int cg_x(int k) { return 0x42 + 0x84 * (k % 4); }
+static int cg_y(int k) { return 0x18 + 100 * (k / 4); }
+
+static int cg_hit(int x, int y)
+{
+	for (int k = 0; k < cg_count(); k++) {
+		if (x >= cg_x(k) && x <= cg_x(k) + 0x70 && y >= cg_y(k) && y <= cg_y(k) + 0x54)
+			return k;
+	}
+	static const struct grect r[4] = {
+		{ 64, 432, 80, 24 }, { 228, 432, 80, 24 }, { 328, 432, 100, 24 }, { 452, 432, 124, 24 },
+	};
+	int i = grect_hit(r, 4, x, y);
+	return i < 0 ? -1 : CG_PREV + i;
+}
+
+static void cg_button(int b, int state)
+{
+	static const int x[4] = { 0x40, 0xe4, 0x148, 0x1c4 }, sx[4] = { 0, 0x50, 0x11c, 0xa0 },
+		w[4] = { 0x50, 0x50, 100, 0x7c };
+	int i = b - CG_PREV;
+	gpart(8, sx[i], 0x18 * state, w[i], 0x18, x[i], 0x1b0, false);
+}
+
+static bool cg_btn_active(int b)
+{
+	return (b == CG_PREV && cg_page > 0) || (b == CG_NEXT && cg_page < 7) || b >= CG_ALL;
+}
+
+static void cg_thumb(int k)
+{
+	gpart(3, 0x70 * (k % 4), 0x54 * (k / 4), 0x70, 0x54, cg_x(k), cg_y(k), false);
+}
+
+static void cg_draw_page(bool fade)
+{
+	char name[24];
+	snprintf(name, sizeof(name), "cg_tm%02d.gcc", cg_page + 1);
+	load_cg_surface(name, 3);
+	load_cg_surface(cg_page == 7 ? "cg_bg2.gcc" : "cg_bg1.gcc", 1);
+	for (int k = 0; k < cg_count(); k++) {
+		if (cg_open(k))
+			kz_copy(0x70 * (k % 4), 0x54 * (k / 4), 0x70, 0x54, 3, cg_x(k), cg_y(k), 1, false);
+	}
+	kz_copy(cg_page * 16, 0x60, 16, 24, 8, 0xa4, 0x1b0, 1, false);
+	if (cg_page != 0)
+		kz_copy(0, 0, 0x50, 0x18, 8, 0x40, 0x1b0, 1, false);
+	gallery_show_page(fade);
+}
+
+static void cg_hover_off(int h)
+{
+	if (h >= CG_PREV) {
+		if (cg_btn_active(h))
+			cg_button(h, 0);
+	} else if (cg_open(h)) {
+		cg_thumb(h);
+	}
+}
+
+static void cg_hover_on(int h)
+{
+	if (h >= CG_PREV) {
+		if (cg_btn_active(h))
+			cg_button(h, 1);
+	} else if (cg_open(h)) {
+		gpart(8, 0, 0x78, 0x70, 0x54, cg_x(h), cg_y(h), true);
+	}
+}
+
+static void cg_press(int h)
+{
+	if (h >= CG_PREV) {
+		if (cg_btn_active(h))
+			cg_button(h, 2);
+	} else if (cg_open(h)) {
+		gpart(8, 0x70, 0x78, 0x70, 0x54, cg_x(h), cg_y(h), true);
+	}
+}
+
+static int cg_release(int h)
+{
+	switch (h) {
+	case CG_PREV:
+	case CG_NEXT:
+		if (!cg_btn_active(h))
+			return 0;
+		cg_button(h, 0);
+		cg_page += h == CG_PREV ? -1 : 1;
+		cg_draw_page(false);
+		return 2;
+	case CG_ALL:
+		cg_button(h, 1);
+		mem_set_var32(18, 1);
+		mem_set_var32(9, 1);
+		return 1;
+	case CG_BACK:
+		cg_button(h, 1);
+		mem_set_var32(18, 0);
+		return 1;
+	}
+	if (!cg_open(h))
+		return 0;
+	gpart(8, 0, 0x78, 0x70, 0x54, cg_x(h), cg_y(h), true);
+	mem_set_var32(18, cg_page * 16 + 1 + h);
+	mem_set_var32(20, cg_page);
+	return 1;
+}
+
+static void cg_cancel(void)
+{
+	cg_button(CG_BACK, 2);
+	mem_set_var32(18, 0);
+}
+
+static void util_cg(struct param_list *params)
+{
+	cg_page = mem_get_var32(20);
+	if (cg_page < 0 || cg_page > 7)
+		cg_page = 0;
+	cg_draw_page(true);
+	static const struct gallery g = { cg_hit, cg_hover_off, cg_hover_on, cg_press,
+		cg_release, cg_cancel };
+	gallery_run(&g);
+}
+
+/*
+ * Util 46 (AI.exe 0x43e6a0 case 0x2e): wait for a click; a right click clears
+ * var32[9] (stops the CG slide show).
+ */
+static void util_view_wait(struct param_list *params)
+{
+	present();
+	while (true) {
+		kz_peek();
+		vm_delay(16);
+		if (input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			return;
+		}
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			mem_set_var32(9, 0);
+			return;
+		}
+		if (input_down(INPUT_CTRL))
+			return;
 	}
 }
 
@@ -2992,6 +3693,7 @@ struct game game_kawarazaki = {
 		[SURF_FRONT] = { 640, 480 },
 		[SURF_NEW] = { 640, 480 },
 		[SURF_SAVE] = { 640, 480 },
+		[SURF_ALT_PT] = { 480, 204 },
 	},
 	.bpp = 24,
 	.var4_size = VAR4_SIZE,
@@ -3086,8 +3788,12 @@ struct game game_kawarazaki = {
 		[36] = util_ignore,
 		[37] = util_title_menu,
 		[38] = util_load_screen,
+		[41] = util_music,
+		[42] = util_endings,
+		[43] = util_scenes,
+		[44] = util_cg,
 		[45] = util_random,
-		[46] = util_click_wait,
+		[46] = util_view_wait,
 		[47] = util_ignore,
 		[48] = util_wait_ms,
 		[49] = util_ignore,
