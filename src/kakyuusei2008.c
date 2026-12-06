@@ -301,6 +301,23 @@ static void kakyuusei2008_mem_restore(void)
 		if (*e == ',')
 			e++;
 	}
+	// test: K8_DEBUG_VAR4="104:1,1545:1" sets var4 bytes, K8_DEBUG_SYSVAR16="200:120"
+	// sets System.var16 values (the girls' affection is System.var16[200..212])
+	for (int pass = 0; pass < 2; pass++) {
+		for (const char *e = getenv(pass ? "K8_DEBUG_SYSVAR16" : "K8_DEBUG_VAR4"); e && *e; ) {
+			unsigned i = strtoul(e, (char**)&e, 10), v = 0;
+			if (*e == ':')
+				v = strtoul(e + 1, (char**)&e, 10);
+			if (pass)
+				mem_set_sysvar16(i, v);
+			else
+				mem_set_var4(i, v);
+			while (*e && *e != ',')
+				e++;
+			if (*e == ',')
+				e++;
+		}
+	}
 }
 
 static void kakyuusei2008_init(void)
