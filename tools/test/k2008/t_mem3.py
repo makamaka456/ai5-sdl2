@@ -13,10 +13,13 @@ move(300, 450); wait(0.5); shot(tag + '_ref')
 ref = f'/tmp/k2run/{tag}_ref.png'
 res = []
 for n in range(nent):
-    i = n % 9
+    per = 4 if os.environ.get('GRID') else 9
+    i = n % per
     if n and i == 0:
         click(390, 335); wait(1.0); move(300, 450); wait(0.5); shot(tag + '_ref'); ref = f'/tmp/k2run/{tag}_ref.png'
-    click(520, 58 + 22 * i); wait(1.5)
+    if per == 4: click((156, 340)[i % 2], (118, 246)[i // 2])  # TINA: thumbnail grid
+    else: click(520, 58 + 22 * i)
+    wait(1.5)
     steps = 0; back = False; peak = 0
     for s in range(90):
         click(320, 330); move(300, 450); wait(0.5); steps += 1
