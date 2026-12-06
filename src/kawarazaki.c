@@ -29,7 +29,11 @@
  * save/load, extras) can be added without changing the memory layout.
  */
 
+#include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
+#include <unistd.h>
 #include <string.h>
 #include <strings.h>
 
@@ -189,15 +193,7 @@ static bool clip_rect(SDL_Surface *src, int *sx, int *sy, int *w, int *h,
  * Copy a rectangle. With `masked`, the source mask is applied (soft alpha),
  * otherwise pixels and mask are copied as they are.
  */
-// the message window frame on surface 0 is gone when something is drawn over it
 static bool msgwin_visible = false;
-static bool msgwin_need_frame = true;
-
-static void touch_screen(int y, int h)
-{
-	if (y + h > MSGWIN_Y && y < MSGWIN_Y + MSGWIN_H)
-		msgwin_need_frame = true;
-}
 
 static void kz_copy_ex(int sx, int sy, int w, int h, unsigned si, int dx, int dy,
 		unsigned di, bool masked, unsigned gain)
@@ -245,8 +241,6 @@ static void kz_copy_ex(int sx, int sy, int w, int h, unsigned si, int dx, int dy
 		}
 	}
 	gfx_dirty(di, dx, dy, w, h);
-	if (di == SURF_SCREEN)
-		touch_screen(dy, h);
 }
 
 static void kz_copy(int sx, int sy, int w, int h, unsigned si, int dx, int dy,
@@ -273,8 +267,6 @@ static void kz_fill(int x, int y, int w, int h, unsigned i, uint32_t color)
 		memset(alpha_plane[i] + (y + row) * s->w + x, 255, w);
 	}
 	gfx_dirty(i, x, y, w, h);
-	if (i == SURF_SCREEN)
-		touch_screen(y, h);
 }
 
 /*
@@ -302,8 +294,6 @@ static void kz_draw_cg(unsigned i, struct cg *cg)
 		}
 	}
 	gfx_dirty(i, cx, cy, w, h);
-	if (i == SURF_SCREEN)
-		touch_screen(cy, h);
 }
 
 // "name.bmp" in the scripts is "name.gcc" in gcc.ARC
@@ -564,6 +554,8 @@ static void stmt_mesjmp(void)
  * Jump targets are relative to the start of the file, so the code pointer of
  * such a file points at its load address.
  */
+static bool kz_unwinding;
+
 static void load_mes_at(const char *name, uint32_t addr)
 {
 	struct archive_data *file = asset_mes_load(name);
@@ -589,6 +581,8 @@ static void stmt_mescall(void)
 		vm.ip.code = memory.file_data + addr;
 		vm.ip.ptr = 0;
 		game->vm.exec();
+		if (kz_unwinding)
+			return;
 		vm.ip = saved;
 		return;
 	}
@@ -603,6 +597,11 @@ static void stmt_mescall(void)
 	vm_load_mes(name);
 	game->vm.exec();
 
+	if (kz_unwinding) {
+		// a load abandons the whole call chain
+		vm.mes_call_stack_ptr--;
+		return;
+	}
 	frame = &vm.mes_call_stack[--vm.mes_call_stack_ptr];
 	vm.ip.code = frame->ip.code;
 	vm.ip.ptr = frame->ip.ptr;
@@ -612,41 +611,37 @@ static void stmt_mescall(void)
 	frame->mes_name[0] = '\0';
 }
 
-static void ensure_frame(void);
+static void compose_to(unsigned dst);
 
 // ---- showing the screen ----
 /*
- * Scripts draw into surface 0 while the display is frozen; the player sees
- * SURF_FRONT, the last picture that was presented. The screen is presented when
+ * Surface 0 holds the scene only. What the player sees is SURF_FRONT, built by
+ * compose_to(): the scene, the message window and the text (kept as a list of
+ * glyphs). The script draws freely into surface 0; the picture is shown when
  * the script waits (click, delay, menu) and by the transition Utils.
  */
 static void present(void)
 {
-	ensure_frame();
-	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_FRONT, false);
-	gfx_display_unfreeze();
+	compose_to(SURF_FRONT);
 }
 
-static void freeze(void)
-{
-	gfx_display_freeze();
-}
+#define freeze() ((void)0)
 
-// result = front * (255 - a) / 255 + new * a / 255, written to surface 0
+// result = old * (255 - a) / 255 + new * a / 255, written to the displayed surface
 static void kz_mix(int x, int y, int w, int h, unsigned a)
 {
-	SDL_Surface *f = surf(SURF_FRONT), *n = surf(SURF_NEW), *d = surf(SURF_SCREEN);
+	SDL_Surface *f = surf(SURF_SAVE), *n = surf(SURF_NEW), *d = surf(SURF_FRONT);
 	for (int r = 0; r < h; r++) {
 		uint8_t *fp = px(f, x, y + r), *np = px(n, x, y + r), *dp = px(d, x, y + r);
 		for (int c = 0; c < w * 3; c++)
 			dp[c] = (fp[c] * (255 - a) + np[c] * a) / 255;
 	}
-	gfx_dirty(SURF_SCREEN, x, y, w, h);
+	gfx_dirty(SURF_FRONT, x, y, w, h);
 }
 
 /*
- * Cross-fade the displayed picture to either the new contents of surface 0
- * (colour < 0) or a solid colour, in `ms` milliseconds (Shift/Ctrl skip).
+ * Cross-fade the displayed picture to either the scene as it is now (colour < 0,
+ * with window and text) or a solid colour, in `ms` milliseconds (Shift/Ctrl skip).
  */
 static void transition(int x, int y, int w, int h, int colour, unsigned ms)
 {
@@ -656,13 +651,11 @@ static void transition(int x, int y, int w, int h, int colour, unsigned ms)
 	if (y + h > SCREEN_H) h = SCREEN_H - y;
 	if (w <= 0 || h <= 0)
 		return;
-	ensure_frame();
-	kz_copy(x, y, w, h, SURF_SCREEN, x, y, SURF_SAVE, false);
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_SAVE, false);
 	if (colour < 0)
-		kz_copy(x, y, w, h, SURF_SCREEN, x, y, SURF_NEW, false);
+		compose_to(SURF_NEW);
 	else
-		kz_fill(x, y, w, h, SURF_NEW, colour);
-	gfx_display_unfreeze();
+		kz_fill(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, colour);
 	unsigned steps = ms / 16;
 	vm_timer_t timer = vm_timer_create();
 	for (unsigned i = 1; i <= steps && !input_down(INPUT_CTRL) && !input_down(INPUT_SHIFT); i++) {
@@ -672,9 +665,8 @@ static void transition(int x, int y, int w, int h, int colour, unsigned ms)
 	}
 	kz_mix(x, y, w, h, 255);
 	vm_peek();
-	kz_copy(x, y, w, h, SURF_NEW, x, y, SURF_FRONT, false);
-	kz_copy(x, y, w, h, SURF_SAVE, x, y, SURF_SCREEN, false);
-	freeze();
+	// outside the rectangle the new picture appears at once
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
 }
 
 // ---- text and message window ----
@@ -690,12 +682,12 @@ static int ini_int(const char *sec, const char *key, int def)
  * the INI colour ([MESSAGE] BGRED/GREEN/BLUE) mixed into the background by
  * [MESSAGE] MIXED (share of the background, of 255). The frame itself is drawn with its mask.
  */
-static void msgwin_draw_frame(void)
+static void msgwin_draw_frame(unsigned dst_i)
 {
 	int mixed = ini_int("MESSAGE", "MIXED", 64);
 	int col[3] = { ini_int("MESSAGE", "BGRED", 64), ini_int("MESSAGE", "BGGREEN", 64),
 		ini_int("MESSAGE", "BGBLUE", 64) };
-	SDL_Surface *src = surf(SURF_MSGWIN), *dst = surf(SURF_SCREEN);
+	SDL_Surface *src = surf(SURF_MSGWIN), *dst = surf(dst_i);
 	for (int y = 0; y < MSGWIN_H; y++) {
 		uint8_t *sp = px(src, 0, y), *dp = px(dst, 0, MSGWIN_Y + y);
 		uint8_t *sa = alpha_plane[SURF_MSGWIN] + y * src->w;
@@ -712,17 +704,7 @@ static void msgwin_draw_frame(void)
 			}
 		}
 	}
-	gfx_dirty(SURF_SCREEN, 0, MSGWIN_Y, SCREEN_W, MSGWIN_H);
-}
-
-// draw the frame if it is wanted and surface 0 does not have it (saves what is under it)
-static void ensure_frame(void)
-{
-	if (!msgwin_visible || !msgwin_need_frame)
-		return;
-	kz_copy(0, MSGWIN_Y, SCREEN_W, MSGWIN_H, SURF_SCREEN, 0, 0, SURF_BACKUP, false);
-	msgwin_draw_frame();
-	msgwin_need_frame = false;
+	gfx_dirty(dst_i, 0, MSGWIN_Y, SCREEN_W, MSGWIN_H);
 }
 
 static void msgwin_reset_cursor(void)
@@ -734,31 +716,41 @@ static void msgwin_reset_cursor(void)
 static void msgwin_show(void)
 {
 	msgwin_visible = true;
-	ensure_frame();
 	msgwin_reset_cursor();
 }
 
 static void msgwin_hide(void)
 {
-	if (!msgwin_visible)
-		return;
-	if (!msgwin_need_frame)
-		kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_BACKUP, 0, MSGWIN_Y, SURF_SCREEN, false);
 	msgwin_visible = false;
-	msgwin_need_frame = true;
-}
-
-// wipe the text: back to the saved background, the frame comes back with the next text
-static void msgwin_clear_text(void)
-{
-	if (msgwin_visible && !msgwin_need_frame)
-		kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_BACKUP, 0, MSGWIN_Y, SURF_SCREEN, false);
-	msgwin_need_frame = true;
-	ensure_frame();
-	msgwin_reset_cursor();
 }
 
 static uint32_t text_fg = 0xffffff, text_bg = 0;
+static char last_memo[64]; // last text, shown in the save lists
+
+struct glyph { int16_t x, y; uint32_t ch, fg, bg; };
+#define MAX_GLYPHS 2048
+static struct glyph glyphs[MAX_GLYPHS];
+static unsigned nr_glyphs;
+
+// wipe the text (the window stays)
+static void msgwin_clear_text(void)
+{
+	nr_glyphs = 0;
+	msgwin_reset_cursor();
+}
+
+// the scene + message window + text, into surface `dst`
+static void compose_to(unsigned dst)
+{
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, dst, false);
+	if (msgwin_visible)
+		msgwin_draw_frame(dst);
+	gfx_text_set_size(FONT_SIZE, 2);
+	for (unsigned i = 0; i < nr_glyphs; i++) {
+		gfx_text_set_colors(glyphs[i].bg, glyphs[i].fg);
+		gfx_text_draw_glyph(glyphs[i].x, glyphs[i].y - TEXT_TOP_OFFSET, dst, glyphs[i].ch);
+	}
+}
 
 // while choices are collected, text goes here instead of the screen
 static char *capture_buf = NULL;
@@ -775,7 +767,7 @@ static void draw_text(const char *_text)
 		return;
 	}
 	texthook_push(_text);
-	ensure_frame();
+	snprintf(last_memo, sizeof(last_memo), "%s", _text);
 	const uint8_t *text = (const uint8_t*)_text;
 
 	bool sjis = ai5_text_looks_sjis((const char*)text);
@@ -786,9 +778,6 @@ static void draw_text(const char *_text)
 			sjis = false;
 		}
 	}
-
-	gfx_text_set_colors(text_bg, text_fg);
-	gfx_text_set_size(FONT_SIZE, 2);
 
 	int x1 = sv(SV_AREA_X1), x2 = sv(SV_AREA_X2);
 	int x = sv(SV_TEXT_X), y = sv(SV_TEXT_Y);
@@ -801,7 +790,8 @@ static void draw_text(const char *_text)
 			x = x1;
 			y += LINE_SPACE;
 		}
-		gfx_text_draw_glyph(x, y - TEXT_TOP_OFFSET, SURF_SCREEN, ch);
+		if (nr_glyphs < MAX_GLYPHS)
+			glyphs[nr_glyphs++] = (struct glyph) { x, y, ch, text_fg, text_bg };
 		x += w;
 	}
 	sv_set(SV_TEXT_X, x);
@@ -850,8 +840,11 @@ static void stmt_text_clear(void)
 	msgwin_clear_text();
 }
 
+static void dbg_sl_wait(void);
+
 static void wait_click(void)
 {
+	dbg_sl_wait();
 	present();
 	while (true) {
 		if (input_down(INPUT_CTRL)) {
@@ -982,7 +975,7 @@ static void sel_draw_button(int x, int y, int w, int h, bool hot, const char *te
 	int col[3] = { ini_int("SELECT", key[0], 0), ini_int("SELECT", key[1], 0),
 		ini_int("SELECT", key[2], 0) };
 	int tx = (hot ? 5 : 0) * SEL_TILE_W;
-	SDL_Surface *src = surf(SURF_SELPARTS), *dst = surf(SURF_SCREEN);
+	SDL_Surface *src = surf(SURF_SELPARTS), *dst = surf(SURF_FRONT);
 	for (int yy = 0; yy < h; yy++) {
 		// 9-slice: edges from the tile, the middle repeats its centre
 		int sy = yy < SEL_EDGE ? yy : (yy >= h - SEL_EDGE ? SEL_TILE_H - (h - yy) : SEL_EDGE + 1);
@@ -1011,10 +1004,10 @@ static void sel_draw_button(int x, int y, int w, int h, bool hot, const char *te
 		int ch;
 		bool zen = ai5_char_is_2byte_enc(*t, sjis);
 		t = (const uint8_t*)ai5_char_to_unicode_enc((const char*)t, &ch, sjis);
-		gfx_text_draw_glyph(tx0, y + (h - FONT_SIZE) / 2 - 1, SURF_SCREEN, ch);
+		gfx_text_draw_glyph(tx0, y + (h - FONT_SIZE) / 2 - 1, SURF_FRONT, ch);
 		tx0 += zen ? FONT_SIZE : FONT_SIZE / 2;
 	}
-	gfx_dirty(SURF_SCREEN, x, y, w, h);
+	gfx_dirty(SURF_FRONT, x, y, w, h);
 }
 
 static void stmt_menuexec(void)
@@ -1050,7 +1043,7 @@ static void stmt_menuexec(void)
 
 	present();
 	// remember the screen, lay out the buttons
-	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_WORK, false);
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_WORK, false);
 	int bh = 34, gap = 10;
 	int total = n * bh + (n - 1) * gap;
 	int y0 = (SCREEN_H - total) / 2 - 20;
@@ -1082,7 +1075,7 @@ static void stmt_menuexec(void)
 				if (i < 0)
 					continue;
 				int by = y0 + i * (bh + gap);
-				kz_copy(bx[i], by, bw[i], bh, SURF_WORK, bx[i], by, SURF_SCREEN, false);
+				kz_copy(bx[i], by, bw[i], bh, SURF_WORK, bx[i], by, SURF_FRONT, false);
 				sel_draw_button(bx[i], by, bw[i], bh, k == 1, labels[i], i % 5);
 			}
 			hover = h;
@@ -1092,28 +1085,469 @@ static void stmt_menuexec(void)
 			result = numbers[hover];
 		}
 	}
-	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_SCREEN, false);
-	freeze();
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
 	set_result(result);
 }
 
-// 0x35 a b: save point (step 8)
+// ---- save / load ----
+/*
+ * Files (same names and layout as the original, in savedata/):
+ *   FLAG%04u     4336 bytes: script name (32) + var32 x26 + var16 x600 + var4 (3000)
+ *                FLAG0100 holds the flags shared by all games (endings, CG...)
+ *   SaveData%04u u32 count + 30 records of 1038 bytes (u16 id, char name[1024],
+ *                u16 value, 10 bytes): what is on the screen (see Util 24)
+ *   KZSLOT.DAT   (ours) per slot: time + memo shown in the slot lists
+ * Save point (0x35 a b): the script remembers its name and `a` (kept in
+ * var16[400]); loading goes to the address table entry `a` of that script.
+ */
+#define NR_SLOTS      40
+#define NR_RECORDS    30
+#define RECORD_SIZE   1038
+#define SAVEDATA_SIZE (4 + NR_RECORDS * RECORD_SIZE)
+#define VAR16_SAVE_POINT 400
+#define COMMON_SLOT   100
+
+struct record {
+	bool used;
+	uint16_t id;
+	char name[64];
+	uint16_t val;
+	uint8_t extra[10];
+};
+static struct record records[NR_RECORDS];
+
+static char save_point_name[32];
+
+static char *save_read_path(const char *name)
+{
+	char *p = savedata_path(name);
+	if (p && access(p, R_OK) == 0)
+		return p;
+	free(p);
+	// not in our save folder yet: the file shipped with the game (read only)
+	return path_get_icase(name);
+}
+
+static bool save_read(const char *name, void *buf, size_t size)
+{
+	char *p = save_read_path(name);
+	if (!p)
+		return false;
+	FILE *f = file_open_utf8(p, "rb");
+	free(p);
+	if (!f)
+		return false;
+	size_t n = fread(buf, 1, size, f);
+	fclose(f);
+	return n == size;
+}
+
+static bool save_write(const char *name, const void *buf, size_t size)
+{
+	char *p = savedata_path(name);
+	char *dir = path_dirname(p);
+	if (mkdir_p(dir) < 0)
+		WARNING("mkdir %s: %s", dir, strerror(errno));
+	FILE *f = file_open_utf8(p, "wb");
+	free(p);
+	if (!f) {
+		WARNING("cannot write %s: %s", name, strerror(errno));
+		return false;
+	}
+	bool ok = fwrite(buf, 1, size, f) == size;
+	if (fclose(f))
+		ok = false;
+	return ok;
+}
+
+static const char *flag_name(unsigned n)
+{
+	static char buf[32];
+	snprintf(buf, sizeof(buf), "savedata/FLAG%04u", n);
+	return buf;
+}
+
+static const char *savedata_name(unsigned n)
+{
+	static char buf[32];
+	snprintf(buf, sizeof(buf), "savedata/SaveData%04u", n);
+	return buf;
+}
+
+static void flag_to_buffer(uint8_t *buf)
+{
+	memset(buf, 0, SAVE_SIZE);
+	memcpy(buf + VAR32_OFF, memory_raw + VAR32_OFF, SAVE_SIZE - VAR32_OFF);
+	strncpy((char*)buf, save_point_name[0] ? save_point_name : mem_mes_name(), 31);
+}
+
+static void write_records(unsigned n)
+{
+	uint8_t *buf = xcalloc(1, SAVEDATA_SIZE);
+	unsigned count = 0;
+	for (unsigned i = 0; i < NR_RECORDS; i++) {
+		if (!records[i].used)
+			continue;
+		uint8_t *r = buf + 4 + count * RECORD_SIZE;
+		le_put16(r, 0, records[i].id);
+		strncpy((char*)r + 2, records[i].name, 63);
+		le_put16(r, 2 + 1024, records[i].val);
+		memcpy(r + 2 + 1024 + 2, records[i].extra, 10);
+		count++;
+	}
+	le_put32(buf, 0, count);
+	save_write(savedata_name(n), buf, SAVEDATA_SIZE);
+	free(buf);
+}
+
+static void read_records(unsigned n)
+{
+	memset(records, 0, sizeof(records));
+	uint8_t *buf = xcalloc(1, SAVEDATA_SIZE);
+	if (save_read(savedata_name(n), buf, SAVEDATA_SIZE)) {
+		unsigned count = min(le_get32(buf, 0), (uint32_t)NR_RECORDS);
+		for (unsigned i = 0; i < count; i++) {
+			uint8_t *r = buf + 4 + i * RECORD_SIZE;
+			records[i].used = true;
+			records[i].id = le_get16(r, 0);
+			memcpy(records[i].name, r + 2, 63);
+			records[i].val = le_get16(r, 2 + 1024);
+			memcpy(records[i].extra, r + 2 + 1024 + 2, 10);
+		}
+	}
+	free(buf);
+}
+
+// slot list data (ours): when and what
+struct slot_info { uint32_t time; char memo[60]; };
+static struct slot_info slots[NR_SLOTS + 1];
+static bool slots_loaded;
+
+static void slots_load(void)
+{
+	if (slots_loaded)
+		return;
+	slots_loaded = true;
+	save_read("savedata/KZSLOT.DAT", slots, sizeof(slots));
+}
+
+static void slots_store(void)
+{
+	save_write("savedata/KZSLOT.DAT", slots, sizeof(slots));
+}
+
+static bool slot_used(unsigned n)
+{
+	uint8_t head[32];
+	char *p = save_read_path(flag_name(n));
+	if (!p)
+		return false;
+	free(p);
+	return save_read(flag_name(n), head, sizeof(head)) && head[0] != 0;
+}
+
+static void save_slot(unsigned n)
+{
+	uint8_t buf[SAVE_SIZE];
+	flag_to_buffer(buf);
+	save_write(flag_name(n), buf, SAVE_SIZE);
+	write_records(n);
+	slots_load();
+	if (n >= 1 && n <= NR_SLOTS) {
+		slots[n].time = (uint32_t)time(NULL);
+		memset(slots[n].memo, 0, sizeof(slots[n].memo));
+		strncpy(slots[n].memo, last_memo, sizeof(slots[n].memo) - 1);
+		slots_store();
+	}
+}
+
+static void flush_var4_to(unsigned n, bool merge)
+{
+	uint8_t buf[SAVE_SIZE];
+	if (!save_read(flag_name(n), buf, SAVE_SIZE))
+		memset(buf, 0, SAVE_SIZE);
+	uint8_t *var4 = buf + VAR4_OFF;
+	for (unsigned i = 0; i < VAR4_SIZE; i++) {
+		uint8_t m = mem_get_var4(i);
+		if (!merge) {
+			var4[i] = m;
+			continue;
+		}
+		uint8_t hi = max(var4[i] & 0xf0, m & 0xf0), lo = max(var4[i] & 0x0f, m & 0x0f);
+		var4[i] = hi | lo;
+	}
+	save_write(flag_name(n), buf, SAVE_SIZE);
+}
+
+static void dump_screen(const char *name)
+{
+	FILE *f = fopen(name, "wb");
+	if (!f)
+		return;
+	fprintf(f, "P6 %d %d 255\n", SCREEN_W, SCREEN_H);
+	SDL_Surface *s = surf(SURF_SCREEN);
+	for (int y = 0; y < SCREEN_H; y++)
+		fwrite(px(s, 0, y), 3, SCREEN_W, f);
+	fclose(f);
+}
+
+static void dbg_sl_save_point(unsigned a);
+
 static void stmt_save_point(void)
 {
+	uint16_t a = rd16();
 	rd16();
-	rd16();
+	snprintf(save_point_name, sizeof(save_point_name), "%s", mem_mes_name());
+	mem_set_var16(VAR16_SAVE_POINT, a);
+	mem_set_var4_packed(4013, msgwin_visible ? 1 : 0);
+	dbg_sl_save_point(a);
+}
+
+static void replay_records(void);
+
+/*
+ * Load slot n: state from FLAG, screen from SaveData, then continue the
+ * saved script at its save point. Everything that is running is abandoned:
+ * the current script chain is ended (kz_unwinding) and the top level resumes at
+ * the saved script (vm_resume_pop).
+ */
+static const uint8_t end_code[8] = { 0xff };
+
+static bool load_slot(unsigned n)
+{
+	uint8_t buf[SAVE_SIZE];
+	if (!save_read(flag_name(n), buf, SAVE_SIZE) || !buf[0])
+		return false;
+	// the common flags are not part of a slot: keep what was reached so far
+	uint8_t common[VAR4_SIZE];
+	memcpy(common, memory_ptr.var4, VAR4_SIZE);
+	memcpy(memory_raw + VAR32_OFF, buf + VAR32_OFF, SAVE_SIZE - VAR32_OFF);
+	(void)common;
+	char name[32];
+	memcpy(name, buf, 31);
+	name[31] = 0;
+	snprintf(save_point_name, sizeof(save_point_name), "%s", name);
+
+	vm_load_mes(name);
+	unsigned a = mem_get_var16(VAR16_SAVE_POINT);
+	if (a >= vm_mes_table_size)
+		VM_ERROR("Bad save point %u in %s", a, name);
+	struct vm_resume_frame frame = { .ip = vm_mes_table[a] };
+	snprintf(frame.mes_name, sizeof(frame.mes_name), "%s", name);
+
+	read_records(n);
+	msgwin_visible = mem_get_var4_packed(4013) == 1;
+	nr_glyphs = 0;
+	replay_records();
+	present();
+	freeze();
+
+	vm_call_stack_set_resume(&frame, 1);
+	kz_unwinding = true;
+	vm.mes_call_stack_ptr = vm.mes_call_stack_ptr; // unwound by stmt_mescall
+	vm.ip.code = (uint8_t*)end_code;
+	vm.ip.ptr = 0;
+	return true;
+}
+
+
+/*
+ * Test switch KZ_DBG_SL=N: at save point N save slot 1; at the next click wait
+ * remember a hash of the screen; at save point N+6 load slot 1; at the next
+ * click wait compare. Result in the log ("SLTEST ...").
+ */
+static int dbg_sl_phase;
+static unsigned dbg_sl_hash1;
+
+static unsigned screen_hash(void)
+{
+	SDL_Surface *s = surf(SURF_SCREEN);
+	unsigned h = 2166136261u;
+	for (int y = 0; y < SCREEN_H; y++) {
+		const uint8_t *p = px(s, 0, y);
+		for (int i = 0; i < SCREEN_W * 3; i++)
+			h = (h ^ p[i]) * 16777619u;
+	}
+	return h;
+}
+
+static void dbg_sl_save_point(unsigned a)
+{
+	const char *e = getenv("KZ_DBG_SL");
+	if (!e)
+		return;
+	unsigned n = atoi(e);
+	if (dbg_sl_phase == 0 && a == n) {
+		save_slot(1);
+		dbg_sl_phase = 1;
+	} else if (dbg_sl_phase == 2 && a == n + 6) {
+		NOTICE("SLTEST loading slot 1 at %u", a);
+		dbg_sl_phase = 3;
+		load_slot(1);
+	}
+}
+
+static void dbg_sl_wait(void)
+{
+	if (dbg_sl_phase == 1) {
+		dbg_sl_hash1 = screen_hash();
+		NOTICE("SLTEST hash before: %08x", dbg_sl_hash1);
+		dump_screen("/tmp/kzt/sl_before.ppm");
+		dbg_sl_phase = 2;
+	} else if (dbg_sl_phase == 3) {
+		unsigned h = screen_hash();
+		NOTICE("SLTEST hash after load: %08x -> %s", h, h == dbg_sl_hash1 ? "SAME" : "DIFFERENT");
+		dump_screen("/tmp/kzt/sl_after.ppm");
+		dbg_sl_phase = 4;
+	}
 }
 
 static void stmt_load(void)
 {
 	PARAMS(params);
-	WARNING("Load not implemented yet (step 8)");
+	unsigned kind = param(&params, 0, 0), n = param(&params, 1, 0);
+	uint8_t buf[SAVE_SIZE];
+	switch (kind) {
+	case 0:
+		if (!load_slot(n))
+			WARNING("Load(0, %u): empty slot", n);
+		break;
+	case 1:
+	case 2:
+		if (save_read(flag_name(n), buf, SAVE_SIZE))
+			memcpy(memory_ptr.var4, buf + VAR4_OFF, VAR4_SIZE);
+		break;
+	case 3:
+		if (save_read(flag_name(n), buf, SAVE_SIZE))
+			memcpy(memory_raw + VAR32_OFF, buf + VAR32_OFF, VAR4_OFF - VAR32_OFF);
+		break;
+	case 4:
+		if (save_read(flag_name(n), buf, SAVE_SIZE)) {
+			unsigned i = param(&params, 2, 0);
+			if (i < NR_VAR16)
+				mem_set_var16(i, le_get16(buf + VAR16_OFF, i * 2));
+		}
+		break;
+	default:
+		WARNING("Load.function[%u] not implemented", kind);
+	}
 }
 
 static void stmt_save(void)
 {
 	PARAMS(params);
-	WARNING("Save not implemented yet (step 8)");
+	unsigned kind = param(&params, 0, 0), n = param(&params, 1, 0);
+	switch (kind) {
+	case 0:
+		save_slot(n);
+		break;
+	case 1:
+	case 2:
+		flush_var4_to(n, false);
+		break;
+	case 3:
+		flush_var4_to(n, true);
+		break;
+	case 4: {
+		uint8_t buf[SAVE_SIZE];
+		unsigned i = param(&params, 2, 0);
+		if (i < NR_VAR16 && save_read(flag_name(n), buf, SAVE_SIZE)) {
+			le_put16(buf + VAR16_OFF, i * 2, mem_get_var16(i));
+			save_write(flag_name(n), buf, SAVE_SIZE);
+		}
+		break;
+	}
+	default:
+		WARNING("Save.function[%u] not implemented", kind);
+	}
+}
+
+/*
+ * Util 24: the list of what the screen shows, so a save can redraw it.
+ * 0 clear, 1 id: remove, 4 id, name, value: add (same id replaces).
+ * ids: 0..2 pictures (value 1: also the clean background), 8/9 animation
+ * (.ax / sheet), 14 BGM (value = number), 15..17 effect channels 0..2,
+ * 19, 10: other state.
+ */
+static void util_records(struct param_list *params)
+{
+	unsigned op = param(params, 1, 0), id = param(params, 2, 0);
+	switch (op) {
+	case 0:
+		memset(records, 0, sizeof(records));
+		break;
+	case 1:
+		for (unsigned i = 0; i < NR_RECORDS; i++) {
+			if (records[i].used && records[i].id == id)
+				records[i].used = false;
+		}
+		break;
+	case 4: {
+		struct record *r = NULL;
+		for (unsigned i = 0; i < NR_RECORDS && !r; i++) {
+			if (records[i].used && records[i].id == id)
+				r = &records[i];
+		}
+		for (unsigned i = 0; i < NR_RECORDS && !r; i++) {
+			if (!records[i].used)
+				r = &records[i];
+		}
+		if (!r) {
+			WARNING("record list full");
+			break;
+		}
+		memset(r, 0, sizeof(*r));
+		r->used = true;
+		r->id = id;
+		if (params->nr_params > 3 && params->params[3].type == MES_PARAM_STRING)
+			snprintf(r->name, sizeof(r->name), "%s", params->params[3].str);
+		r->val = param(params, 4, 0);
+		break;
+	}
+	default:
+		WARNING("Util 24,%u not implemented", op);
+	}
+}
+
+static struct record *find_record(unsigned id)
+{
+	for (unsigned i = 0; i < NR_RECORDS; i++) {
+		if (records[i].used && records[i].id == id)
+			return &records[i];
+	}
+	return NULL;
+}
+
+static void play_bgm_named(const char *name);
+static void play_se_named(unsigned ch, const char *name);
+
+// redraw the screen and restart the sounds from the record list
+static void replay_records(void)
+{
+	kz_fill(0, 0, SCREEN_W, SCREEN_H, 1, 0);
+	kz_fill(0, 0, SCREEN_W, SCREEN_H, 2, 0);
+	for (unsigned id = 0; id < 3; id++) {
+		struct record *r = find_record(id);
+		if (!r || !r->name[0])
+			continue;
+		load_cg_surface(r->name, 3);
+		int x = sv(SV_CG_X), y = sv(SV_CG_Y), w = sv(SV_CG_W), h = sv(SV_CG_H);
+		kz_copy(x, y, w, h, 3, x, y, 1, true);
+		if (r->val == 1)
+			kz_copy(x, y, w, h, 3, x, y, 2, true);
+	}
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, 1, 0, 0, SURF_SCREEN, false);
+	audio_stop(AUDIO_CH_BGM);
+	for (int c = 0; c < 3; c++)
+		audio_stop(AUDIO_CH_SE(c));
+	struct record *r = find_record(14);
+	if (r && r->name[0])
+		play_bgm_named(r->name);
+	for (int c = 0; c < 3; c++) {
+		r = find_record(15 + c);
+		if (r && r->name[0])
+			play_se_named(c, r->name);
+	}
 }
 
 // ---- sound ----
@@ -1173,6 +1607,32 @@ static struct archive_data *find_effect(const char *name)
 			return d;
 	}
 	return NULL;
+}
+
+static void play_bgm_named(const char *name)
+{
+	if (mute_bgm || !bgm_arc)
+		return;
+	struct archive_data *d = archive_get(bgm_arc, name);
+	if (!d) {
+		WARNING("BGM not found: %s", name);
+		return;
+	}
+	audio_play(AUDIO_CH_BGM, d, false);
+	archive_data_release(d);
+}
+
+static void play_se_named(unsigned ch, const char *name)
+{
+	if (mute_se || ch > 2)
+		return;
+	struct archive_data *d = find_effect(name);
+	if (!d) {
+		WARNING("Effect not found: %s", name);
+		return;
+	}
+	audio_play(AUDIO_CH_SE(ch), d, false);
+	archive_data_release(d);
 }
 
 static void stmt_load_bgm(void)
@@ -1398,6 +1858,7 @@ static void title_draw_item(unsigned k, const struct title_item *it, unsigned st
 	kz_copy(TITLE_X, y, TITLE_BTN_W, TITLE_BTN_H, 2, TITLE_X, y, SURF_SCREEN, false);
 	kz_copy_ex(0, it->src_y + TITLE_BTN_H * state, TITLE_BTN_W, TITLE_BTN_H, SURF_TITLE,
 			TITLE_X, y, SURF_SCREEN, true, gain);
+	present();
 }
 
 static int title_hit(unsigned nr, int mx, int my)
@@ -1432,6 +1893,7 @@ static void util_title_menu(struct param_list *params)
 				TITLE_LOGO_X, TITLE_LOGO_Y, SURF_SCREEN, true, g);
 		for (unsigned k = 0; k < nr; k++)
 			title_draw_item(k, &items[k], 0, g);
+		present();
 		vm_peek();
 		vm_delay(30);
 	}
@@ -1463,12 +1925,19 @@ static void util_title_menu(struct param_list *params)
 	}
 }
 
+// a load leaves the code pointer on a stub; once a real script runs again we are done
+static void kz_update(void)
+{
+	if (kz_unwinding && vm.ip.code == memory.file_data)
+		kz_unwinding = false;
+}
+
 static void kz_init(void)
 {
 	alpha_init();
 	sound_init();
 	load_cg_surface("selparts.gcc", SURF_SELPARTS);
-	freeze();
+	gfx_set_screen_surface(SURF_FRONT);
 	text_fg = 0xffffff;
 	text_bg = 0;
 	sv_set(SV_AREA_X1, 32);
@@ -1508,6 +1977,7 @@ struct game game_kawarazaki = {
 	.mem16_size = MEM16_SIZE,
 	.mem_init = kz_mem_init,
 	.init = kz_init,
+	.update = kz_update,
 	.unprefixed_zen = unprefixed_text,
 	.unprefixed_han = unprefixed_text,
 	.vm = {
@@ -1587,7 +2057,7 @@ struct game game_kawarazaki = {
 		[5] = util_rect_fade,
 		[8] = util_stripe,
 		[35] = util_mask_wipe,
-		[24] = util_ignore,
+		[24] = util_records,
 		[34] = util_ignore,
 		[36] = util_ignore,
 		[37] = util_title_menu,
