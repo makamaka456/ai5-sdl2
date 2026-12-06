@@ -117,8 +117,47 @@ static void (*nonomura_voice_fn)(struct param_list *params);
 static char voice_queued[STRING_PARAM_SIZE];
 static bool voice_pending;
 
+/*
+ * The voice of each message is kept at the tail of its backlog entry
+ * (VOICE_TAIL .. +23) so that replay mode can play it again (the ▷ button).
+ */
+#define VOICE_TAIL (MEMORY_BACKLOG_DATA_SIZE - 24)
+uint8_t *nonomura_backlog_newest(unsigned *index);
+uint8_t *nonomura_backlog_data(unsigned i);
+
+static void voice_play_file(const char *name)
+{
+	const char *on = config_ini_get("Voice", "IsVoice");
+	if (on && !atoi(on))
+		return;
+	const char *v = config_ini_get("Voice", "Volume");
+	int n = v ? atoi(v) : 10;
+	audio_voice_stop(0);
+	audio_set_volume(AUDIO_CH_VOICE0, n >= 10 ? AUDIO_VOLUME_MAX : n <= 0 ? AUDIO_VOLUME_MIN
+			: (int)(2000.f * log10f((float)n / 10)));
+	audio_voice_play(name, 0);
+}
+
+// replay mode: play the voice kept with backlog entry i again
+void k8_voice_replay(unsigned i)
+{
+	uint8_t *e = nonomura_backlog_data(i);
+	if (getenv("K8_DEBUG_MES"))
+		NOTICE("voice replay of entry %u: '%s'", i, e ? (const char *)e + VOICE_TAIL : "");
+	if (e && e[VOICE_TAIL])
+		voice_play_file((const char *)e + VOICE_TAIL);
+}
+
 bool k8_voice_play_pending(void)
 {
+	// the voice name goes into the newest backlog entry (empty if none)
+	unsigned idx;
+	uint8_t *e = nonomura_backlog_newest(&idx);
+	memset(e + VOICE_TAIL, 0, 24);
+	if (voice_pending && strlen(voice_queued) < 24 && strlen((char *)e + 1) < VOICE_TAIL - 4)
+		strcpy((char *)e + VOICE_TAIL, voice_queued);
+	if (getenv("K8_DEBUG_MES"))
+		NOTICE("voice kept in entry %u: '%s' text '%.20s'", idx, (char *)e + VOICE_TAIL, (char *)e + 1);
 	if (!(mem_get_sysvar16(mes_sysvar16_flags) & 0x100) || !voice_pending)
 		return false;
 	voice_pending = false;
@@ -126,11 +165,7 @@ bool k8_voice_play_pending(void)
 	const char *on = config_ini_get("Voice", "IsVoice");
 	if (on && !atoi(on))
 		return false;
-	const char *v = config_ini_get("Voice", "Volume");
-	int n = v ? atoi(v) : 10;
-	audio_set_volume(AUDIO_CH_VOICE0, n >= 10 ? AUDIO_VOLUME_MAX : n <= 0 ? AUDIO_VOLUME_MIN
-			: (int)(2000.f * log10f((float)n / 10)));
-	audio_voice_play(voice_queued, 0);
+	voice_play_file(voice_queued);
 	return true;
 }
 

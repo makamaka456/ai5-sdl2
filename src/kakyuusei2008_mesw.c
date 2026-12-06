@@ -69,6 +69,7 @@ void nonomura_settings_screen(void);
 void k8_config_screen(void);
 void nonomura_options_commit(void);
 bool k8_voice_play_pending(void);
+void k8_voice_replay(unsigned i);
 unsigned nonomura_backlog_last_chars(void);
 unsigned nonomura_backlog_count(void);
 char *nonomura_backlog_entry_utf8(unsigned i);
@@ -402,8 +403,8 @@ static void system_menu(void)
  * AREA 143: 0x100 back, 0x101 voice, 0x102 forward): the scene turns grey
  * and the window shows one earlier message at a time. Left/Up/wheel up or the
  * back button = the message before, the forward button = the next one (past
- * the newest: back to the game), right click = leave. The voice button is
- * not implemented (the backlog does not keep the voices).
+ * the newest: back to the game), right click = leave. The voice button plays
+ * the message's voice again (its name is kept in the backlog entry).
  */
 static SDL_Surface *grey_screen(void)
 {
@@ -504,6 +505,7 @@ static void replay_mode(void)
 			if (cy >= 280 && cy <= 304) {
 				if (cx >= 474 && cx < 518) step = -1;
 				else if (cx >= 562 && cx <= 612) step = 1;
+				else if (cx >= 518 && cx < 562) k8_voice_replay(idx);
 			}
 		}
 		if (step < 0 && idx > 0) {

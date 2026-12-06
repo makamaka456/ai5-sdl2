@@ -1888,6 +1888,17 @@ char *nonomura_backlog_entry_utf8(unsigned i)
 	return r;
 }
 
+// index of the newest entry (the open one while a message is being shown) and
+// its data, for games that keep extra data (a voice name) in the entry's tail
+uint8_t *nonomura_backlog_newest(unsigned *index)
+{
+	unsigned e = bl_open ? bl_count : bl_count ? bl_count - 1 : 0;
+	*index = e;
+	return bl_entry(e);
+}
+
+uint8_t *nonomura_backlog_data(unsigned i) { return i < BL_ENTRIES ? bl_entry(i) : NULL; }
+
 unsigned nonomura_backlog_last_chars(void)
 {
 	unsigned e = bl_open ? bl_count : bl_count ? bl_count - 1 : 0;
