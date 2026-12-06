@@ -12,7 +12,11 @@ if os.environ.get('SCENEMODE'): click(350, 20); wait(1.5)  # TINA opens in CG mo
 move(300, 450); wait(0.5); shot(tag + '_ref')
 ref = f'/tmp/k2run/{tag}_ref.png'
 res = []
-for n in range(nent):
+start = int(os.environ.get('START', '0'))
+for _ in range(start // (4 if os.environ.get('GRID') else 9)):
+    click(390, 335); wait(1.0)
+move(300, 450); wait(0.5); shot(tag + '_ref')
+for n in range(start, nent):
     per = 4 if os.environ.get('GRID') else 9
     i = n % per
     if n and i == 0:
