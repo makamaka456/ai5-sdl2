@@ -35,6 +35,7 @@
 
 #include "nulib.h"
 #include "nulib/little_endian.h"
+#include "nulib/file.h"
 #include "ai5/arc.h"
 #include "ai5/cg.h"
 #include "ai5/mes.h"
@@ -1115,6 +1116,172 @@ static void stmt_save(void)
 	WARNING("Save not implemented yet (step 8)");
 }
 
+// ---- sound ----
+/*
+ * BGM and effects come from AWF archives holding raw 44.1 kHz 16-bit PCM:
+ * bgm.AWF is stereo, effect.AWF / effect2.AWF / effect3.AWF are mono. Loop
+ * points are in the archive index. Voices are Ogg files in voice.ARC.
+ * Script side: 0x2f name (BGM), 0x30 name, ch (effect for channel 0..2),
+ * 0x31 name (voice), 0x32 sub-command (below).
+ */
+static struct archive *bgm_arc, *se_arc[3];
+static char bgm_name[40], se_name[3][40];
+static bool mute_bgm, mute_se, mute_voice;
+
+static struct archive *open_sound_archive(const char *name, unsigned flags)
+{
+	char *path = path_get_icase(name);
+	if (!path)
+		return NULL;
+	struct archive *a = archive_open(path, ARCHIVE_RAW | flags);
+	free(path);
+	return a;
+}
+
+// INI volume 0..255 -> mixer volume (-5000 .. 0)
+static int ini_volume(const char *key)
+{
+	int v = ini_int("SOUND", key, 255);
+	v = v < 0 ? 0 : (v > 255 ? 255 : v);
+	return -5000 + 5000 * v / 255;
+}
+
+static void sound_init(void)
+{
+	bgm_arc = open_sound_archive("bgm.AWF", ARCHIVE_STEREO);
+	se_arc[0] = open_sound_archive("effect.AWF", 0);
+	se_arc[1] = open_sound_archive("effect2.AWF", 0);
+	se_arc[2] = open_sound_archive("effect3.AWF", 0);
+	if (!bgm_arc)
+		WARNING("bgm.AWF not found");
+	mute_bgm = ini_int("SOUND", "MUTEBGM", 0);
+	mute_se = ini_int("SOUND", "MUTEEFFECT", 0);
+	mute_voice = ini_int("SOUND", "MUTEVOICE", 0);
+	audio_set_volume(AUDIO_CH_BGM, ini_volume("VOLBGM"));
+	for (int c = 0; c < 3; c++)
+		audio_set_volume(AUDIO_CH_SE(c), ini_volume("VOLEFFECT"));
+	audio_set_volume(AUDIO_CH_VOICE0, ini_volume("VOLVOICE"));
+}
+
+static struct archive_data *find_effect(const char *name)
+{
+	for (int i = 0; i < 3; i++) {
+		if (!se_arc[i])
+			continue;
+		struct archive_data *d = archive_get(se_arc[i], name);
+		if (d)
+			return d;
+	}
+	return NULL;
+}
+
+static void stmt_load_bgm(void)
+{
+	PARAMS(params);
+	snprintf(bgm_name, sizeof(bgm_name), "%s", vm_string_param(&params, 0));
+}
+
+static void stmt_load_effect(void)
+{
+	PARAMS(params);
+	unsigned ch = param(&params, 1, 0);
+	if (ch > 2)
+		VM_ERROR("Invalid effect channel: %u", ch);
+	snprintf(se_name[ch], sizeof(se_name[ch]), "%s", vm_string_param(&params, 0));
+}
+
+static void stmt_voice(void)
+{
+	PARAMS(params);
+	if (mute_voice || input_down(INPUT_CTRL))
+		return;
+	audio_voice_play(vm_string_param(&params, 0), 0);
+}
+
+static void bgm_wait(void)
+{
+	while (audio_is_playing(AUDIO_CH_BGM) || audio_is_fading(AUDIO_CH_BGM)) {
+		vm_peek();
+		vm_delay(16);
+	}
+}
+
+/*
+ * 0x32: 0 BGM play, 1 BGM stop, 3 BGM fade out, 5 BGM volume, 6 wait for the BGM,
+ * 16 (ch) effect play, 17 (ch) effect stop, 19 (ch, t) effect fade out,
+ * 20 / 21 voice stop / wait, 22 voice volume.
+ */
+static void stmt_audio(void)
+{
+	PARAMS(params);
+	unsigned ch;
+	switch (param(&params, 0, 0)) {
+	case 0:
+		if (mute_bgm || !bgm_arc)
+			break;
+		{
+			struct archive_data *d = archive_get(bgm_arc, bgm_name);
+			if (!d) {
+				WARNING("BGM not found: %s", bgm_name);
+				break;
+			}
+			audio_play(AUDIO_CH_BGM, d, false);
+			archive_data_release(d);
+		}
+		break;
+	case 1:
+		audio_stop(AUDIO_CH_BGM);
+		break;
+	case 3:
+		audio_fade(AUDIO_CH_BGM, AUDIO_VOLUME_MIN, 1500, true, false);
+		break;
+	case 5:
+		audio_set_volume(AUDIO_CH_BGM, -5000 + 50 * min(param(&params, 1, 100), 100));
+		break;
+	case 6:
+		bgm_wait();
+		break;
+	case 16:
+		ch = param(&params, 1, 0);
+		if (ch > 2 || mute_se || !se_name[ch][0])
+			break;
+		{
+			struct archive_data *d = find_effect(se_name[ch]);
+			if (!d) {
+				WARNING("Effect not found: %s", se_name[ch]);
+				break;
+			}
+			audio_play(AUDIO_CH_SE(ch), d, false);
+			archive_data_release(d);
+		}
+		break;
+	case 17:
+		ch = param(&params, 1, 0);
+		if (ch <= 2)
+			audio_stop(AUDIO_CH_SE(ch));
+		break;
+	case 19:
+		ch = param(&params, 1, 0);
+		if (ch <= 2)
+			audio_fade(AUDIO_CH_SE(ch), AUDIO_VOLUME_MIN, 1000, true, false);
+		break;
+	case 20:
+		audio_voice_stop(0);
+		break;
+	case 21:
+		while (audio_is_playing(AUDIO_CH_VOICE0)) {
+			vm_peek();
+			vm_delay(16);
+		}
+		break;
+	case 22:
+		audio_set_volume(AUDIO_CH_VOICE0, -5000 + 50 * min(param(&params, 1, 100), 100));
+		break;
+	default:
+		WARNING("Audio.function[%u] not implemented", param(&params, 0, 0));
+	}
+}
+
 // ---- Util ----
 
 static void util_msgwin_show(struct param_list *params)
@@ -1299,6 +1466,7 @@ static void util_title_menu(struct param_list *params)
 static void kz_init(void)
 {
 	alpha_init();
+	sound_init();
 	load_cg_surface("selparts.gcc", SURF_SELPARTS);
 	freeze();
 	text_fg = 0xffffff;
@@ -1404,10 +1572,10 @@ struct game game_kawarazaki = {
 		[0x25] = stmt_surface_copy_masked,
 		[0x27] = stmt_surface_fill,
 		[0x2e] = stmt_ignore_params,
-		[0x2f] = stmt_ignore_params,
-		[0x30] = stmt_ignore_params,
-		[0x31] = stmt_ignore_params,
-		[0x32] = stmt_ignore_params,
+		[0x2f] = stmt_load_bgm,
+		[0x30] = stmt_load_effect,
+		[0x31] = stmt_voice,
+		[0x32] = stmt_audio,
 		[0x35] = stmt_save_point,
 		[0x37] = stmt_skip_dword,
 		[0xfe] = stmt_nop,

@@ -542,8 +542,6 @@ static void set_game(const char *name)
 		config.file.bg.arc = true;
 		config.file.voice.arc = true;
 		config.file.data.arc = true;
-		config.file.bgm.arc = true;
-		config.file.effect.arc = true;
 		if (!config.file.mes.name)
 			config.file.mes.name = string_new("mes.ARC");
 		if (!config.file.bg.name)
@@ -552,10 +550,7 @@ static void set_game(const char *name)
 			config.file.voice.name = string_new("voice.ARC");
 		if (!config.file.data.name)
 			config.file.data.name = string_new("sequence.ARC");
-		if (!config.file.bgm.name)
-			config.file.bgm.name = string_new("bgm.AWF");
-		if (!config.file.effect.name)
-			config.file.effect.name = string_new("effect.AWF");
+		// sound archives (bgm.AWF, effect*.AWF) are opened by kawarazaki.c
 		if (!config.start_mes)
 			config.start_mes = string_new("STARTUP.MES");
 		break;
