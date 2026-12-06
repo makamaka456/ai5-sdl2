@@ -57,8 +57,8 @@
 #include "vm_private.h"
 #ifdef HAVE_FFMPEG
 #include "movie.h"
-#include "hanahebi_dic.h"
 #endif
+#include "hanahebi_dic.h"
 
 /*
  * Load a CG as a private copy. asset_cg_load() returns a CG shared with the
