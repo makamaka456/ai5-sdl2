@@ -413,7 +413,7 @@ final class AppSettings {
         { "doukyuusei", "Y=NONE;RIGHTTRIGGER=NONE" },
         { "hanahebi", "" },
         { "nonomura", "" },
-        { "kakyuusei2008", "" },
+        { "kakyuusei2008", "" }, // common defaults fit: A Enter, B/START ESC, X Ctrl, Y Space (hide), L1 Backspace (backlog), R1 Shift
         { "aishimai", "" },
         // YU-NO: B / START = back, X = skip, R1 = faster effects, D-pad = menus
         { "yuno", "Y=NONE;LEFTSHOULDER=NONE;LEFTTRIGGER=NONE;RIGHTTRIGGER=NONE" },
