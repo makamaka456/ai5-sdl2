@@ -30,6 +30,7 @@
  */
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
@@ -225,6 +226,9 @@ static void kz_copy_ex(int sx, int sy, int w, int h, unsigned si, int dx, int dy
 		}
 		for (int c = 0; c < w; c++, sp += 3, dp += 3) {
 			unsigned a = sap[c];
+			// AI.exe 0x41b160 also skips pure green
+			if (sp[0] == 0 && sp[1] == 255 && sp[2] == 0)
+				continue;
 			if (gain != 255)
 				a = a * gain / 255;
 			if (a == 0)
@@ -545,6 +549,17 @@ static void stmt_util(void)
 static void stmt_mesjmp(void)
 {
 	PARAMS(params);
+	// test switch KZ_DBG_SET32="i:v,...": var32 values at the first script jump
+	static bool dbg_set_done;
+	const char *e = getenv("KZ_DBG_SET32");
+	if (e && !dbg_set_done) {
+		dbg_set_done = true;
+		for (const char *p = e; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL) {
+			unsigned i, v;
+			if (sscanf(p, "%u:%u", &i, &v) == 2 && i < NR_VAR32)
+				mem_set_var32(i, v);
+		}
+	}
 	vm_mesjmp_aiw(vm_string_param(&params, 0));
 }
 
@@ -668,6 +683,340 @@ static void transition(int x, int y, int w, int h, int colour, unsigned ms)
 	vm_peek();
 	// outside the rectangle the new picture appears at once
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+}
+
+// ---- .ax animations (statement 0x2e) ----
+/*
+ * AI.exe 0x410570 (statement), animation object vtable 0x493358 (0x409510 load,
+ * 0x409900 step, 0x409da0 draw), ticked by a 20 ms timer (0x4096b0).
+ *   .ax file (sequence.ARC, up to 0x5a00 bytes): u32 offset[10][32] of the
+ *     stream bytecode, draw table at 0x500 {u32 type, sx, sy, w, h, dx, dy}.
+ *   bytecode: 0 nop, 1 n wait n ticks, 2 n stall n ticks, 3 restart, 4/0xff end,
+ *     5 n .. 6 loop (n = 0: forever), 7 n .. 8 second loop, else u32 draw index.
+ *   draw (types 0..2; 3 does nothing): copy the sheet in surface 8 into
+ *     surface 1 with its mask (green 0x00ff00 also transparent), then that
+ *     rectangle surface 1 -> surface 0.
+ *   state: 0 running, 1 stop at the next wait, 3/4 used by waits, 0xff stopped.
+ *   statement: ("x.ax", 0) load (all 320 streams reset), (1, g, s) start,
+ *     (2, g, s) stop at next wait, (3, g, s) start and wait until it ends,
+ *     (4, g, g) stop, (7) all running -> stop at next wait, (10)/(11) stop all.
+ *   26 is not handled by the original either.
+ * The original keeps animating behind the text; we tick while the game waits
+ * (clicks, delays, choices) so the script never sees a half drawn scene.
+ */
+#define AX_STREAMS (10 * 32)
+#define AX_MAX_SIZE 0x5a00
+#define AX_TICK_MS 20
+#define SURF_AX_SHEET 8
+static uint8_t ax_file[AX_MAX_SIZE];
+static bool ax_loaded;
+static struct {
+	uint32_t code;   // offset of the bytecode in ax_file
+	unsigned state, ip, wait, stall;
+	unsigned loop_ip, loop_n, loop_n0, loop2_ip, loop2_n, loop2_n0;
+} ax[AX_STREAMS];
+static uint32_t ax_last_tick;
+static unsigned nr_glyphs; // text glyphs (defined below)
+static bool ax_drawn;
+static int ax_dirty[4]; // x0, y0, x1, y1
+
+static struct archive *seq_arc;
+
+static uint32_t ax_u32(uint32_t off)
+{
+	return off + 4 <= AX_MAX_SIZE ? le_get32(ax_file, off) : 0xffffffff;
+}
+
+static bool ax_load(const char *name)
+{
+	for (unsigned i = 0; i < AX_STREAMS; i++)
+		ax[i].state = 0xff;
+	ax_loaded = false;
+	if (!seq_arc) {
+		char *path = path_get_icase("sequence.ARC");
+		if (path) {
+			seq_arc = archive_open(path, ARCHIVE_RAW);
+			free(path);
+		}
+	}
+	struct archive_data *d = seq_arc ? archive_get(seq_arc, name) : NULL;
+	if (!d) {
+		WARNING("animation not found: %s", name);
+		return false;
+	}
+	memset(ax_file, 0xff, sizeof(ax_file));
+	memcpy(ax_file, d->data, min(d->size, (uint32_t)AX_MAX_SIZE));
+	archive_data_release(d);
+	for (unsigned i = 0; i < AX_STREAMS; i++) {
+		memset(&ax[i], 0, sizeof(ax[i]));
+		ax[i].code = ax_u32(i * 4);
+		ax[i].state = 0xff;
+	}
+	ax_loaded = true;
+	return true;
+}
+
+static void ax_draw(uint32_t idx)
+{
+	uint32_t e = 0x500 + idx * 0x1c;
+	if (e + 0x1c > AX_MAX_SIZE)
+		return;
+	uint32_t type = ax_u32(e);
+	int sx = ax_u32(e + 4), sy = ax_u32(e + 8), w = ax_u32(e + 12), h = ax_u32(e + 16);
+	int dx = ax_u32(e + 20), dy = ax_u32(e + 24);
+	if (type > 2 || w <= 0 || h <= 0)
+		return;
+	kz_copy(sx, sy, w, h, SURF_AX_SHEET, dx, dy, 1, true);
+	kz_copy(dx, dy, w, h, 1, dx, dy, SURF_SCREEN, false);
+	if (!ax_drawn) {
+		ax_dirty[0] = dx; ax_dirty[1] = dy; ax_dirty[2] = dx + w; ax_dirty[3] = dy + h;
+	} else {
+		ax_dirty[0] = min(ax_dirty[0], dx);
+		ax_dirty[1] = min(ax_dirty[1], dy);
+		ax_dirty[2] = max(ax_dirty[2], dx + w);
+		ax_dirty[3] = max(ax_dirty[3], dy + h);
+	}
+	ax_drawn = true;
+}
+
+// one tick of a stream (AI.exe 0x409900)
+static void ax_step(unsigned i)
+{
+	if (ax[i].stall) {
+		ax[i].stall--;
+		return;
+	}
+	if (ax[i].wait) {
+		if (ax[i].state == 1)
+			ax[i].state = 0xff;
+		else if (ax[i].state == 3)
+			ax[i].state = 4;
+		ax[i].wait--;
+		return;
+	}
+	uint32_t at = ax[i].code + ax[i].ip;
+	if (at >= AX_MAX_SIZE) {
+		ax[i].state = 0xff;
+		return;
+	}
+	uint8_t op = ax_file[at];
+	ax[i].ip++;
+	switch (op) {
+	case 0: break;
+	case 1:
+		if (ax[i].state == 1)
+			ax[i].state = 0xff;
+		else if (ax[i].state == 3)
+			ax[i].state = 4;
+		ax[i].wait = ax_u32(at + 1);
+		ax[i].ip += 4;
+		break;
+	case 2: ax[i].stall = ax_u32(at + 1); ax[i].ip += 4; break;
+	case 3: ax[i].ip = 0; break;
+	case 4: case 0xff: ax[i].state = 0xff; break;
+	case 5:
+		ax[i].loop_n = ax[i].loop_n0 = ax_u32(at + 1);
+		ax[i].ip += 4;
+		ax[i].loop_ip = ax[i].ip;
+		break;
+	case 6:
+		if (ax[i].loop_n0 == 0 || --ax[i].loop_n != 0)
+			ax[i].ip = ax[i].loop_ip;
+		break;
+	case 7:
+		ax[i].loop2_n = ax[i].loop2_n0 = ax_u32(at + 1);
+		ax[i].ip += 4;
+		ax[i].loop2_ip = ax[i].ip;
+		break;
+	case 8:
+		if (ax[i].loop2_n0 == 0 || --ax[i].loop2_n != 0)
+			ax[i].ip = ax[i].loop2_ip;
+		break;
+	default:
+		ax[i].ip += 4;
+		ax_draw(ax_u32(at + 1));
+		break;
+	}
+}
+
+static bool ax_any_running(void)
+{
+	if (!ax_loaded)
+		return false;
+	for (unsigned i = 0; i < AX_STREAMS; i++) {
+		if (ax[i].state != 0xff && ax[i].state != 4)
+			return true;
+	}
+	return false;
+}
+
+/*
+ * Run the ticks due since the last call and show what changed. Called from the
+ * waiting loops; `fast` runs a batch of ticks at once (Ctrl).
+ */
+static void ax_update(bool fast)
+{
+	uint32_t now = vm_get_ticks();
+	if (!ax_any_running()) {
+		ax_last_tick = now;
+		return;
+	}
+	unsigned n = fast ? 50 : (now - ax_last_tick) / AX_TICK_MS;
+	if (!n)
+		return;
+	// the original catches up at most 100 ms
+	if (n > 5 && !fast)
+		n = 5;
+	ax_last_tick = now;
+	ax_drawn = false;
+	while (n--) {
+		for (unsigned i = 0; i < AX_STREAMS; i++) {
+			if (ax[i].state != 0xff && ax[i].state != 4)
+				ax_step(i);
+		}
+	}
+	if (!ax_drawn)
+		return;
+	int x0 = max(ax_dirty[0], 0), y0 = max(ax_dirty[1], 0);
+	int x1 = min(ax_dirty[2], SCREEN_W), y1 = min(ax_dirty[3], SCREEN_H);
+	if (x1 <= x0 || y1 <= y0)
+		return;
+	if (y1 <= MSGWIN_Y || (!msgwin_visible && nr_glyphs == 0))
+		kz_copy(x0, y0, x1 - x0, y1 - y0, SURF_SCREEN, x0, y0, SURF_FRONT, false);
+	else
+		present();
+}
+
+/*
+ * Util 34, 1 / 0: wave (AI.exe 0x43e590, frame 0x437270 every 80 ms). Rows
+ * 0..478 of surface 1 are copied to surface 0 shifted by cos_table[k] / 6
+ * pixels (cos_table[i] = (int)(cos(i * 0.0261799) * 100), so up to 16):
+ * right shifts wrap around, left shifts read past x 640, where the script puts
+ * a copy of the picture's left part. k runs on from frame to frame (0..479),
+ * so the wave moves up a row each frame. 34, 0 only stops the timer.
+ */
+static bool wave_on;
+static int wave_tab[481];
+static unsigned wave_idx;
+static uint32_t wave_last;
+
+static void wave_start(void)
+{
+	for (int i = 0; i <= 480; i++)
+		wave_tab[i] = (int)(cos(0.026179938333333333 * i) * 100.0);
+	wave_idx = 0;
+	wave_on = true;
+	wave_last = vm_get_ticks();
+}
+
+static void wave_frame(void)
+{
+	SDL_Surface *src = surf(1), *dst = surf(SURF_SCREEN);
+	for (int row = 0; row < SCREEN_H - 1; row++) {
+		if (wave_idx > 479)
+			wave_idx = 0;
+		int d = wave_tab[wave_idx++] / 6;
+		uint8_t *sp = px(src, 0, row), *dp = px(dst, 0, row);
+		if (d < 0) {
+			memcpy(dp, sp - d * 3, SCREEN_W * 3);
+		} else {
+			memcpy(dp + d * 3, sp, (SCREEN_W - d) * 3);
+			memcpy(dp, sp + (SCREEN_W - d) * 3, d * 3);
+		}
+	}
+	gfx_dirty(SURF_SCREEN, 0, 0, SCREEN_W, SCREEN_H);
+}
+
+static void wave_update(void)
+{
+	if (!wave_on)
+		return;
+	uint32_t now = vm_get_ticks();
+	if (now - wave_last < 80)
+		return;
+	wave_last = now;
+	wave_frame();
+	present();
+}
+
+static void util_wave(struct param_list *params)
+{
+	switch (param(params, 1, 0)) {
+	case 1: wave_start(); break;
+	case 0xff: break;
+	default: wave_on = false; break;
+	}
+}
+
+// vm_peek() for the waiting loops: also keeps the animations going
+static void kz_peek(void)
+{
+	ax_update(false);
+	wave_update();
+	vm_peek();
+}
+
+static void ax_start(unsigned g, unsigned s, unsigned state)
+{
+	unsigned i = g * 32 + s;
+	if (i >= AX_STREAMS || !ax_loaded)
+		return;
+	if (!ax_any_running())
+		ax_last_tick = vm_get_ticks();
+	ax[i].state = state;
+}
+
+static void stmt_anim(void)
+{
+	PARAMS(params);
+	if (params.nr_params > 0 && params.params[0].type == MES_PARAM_STRING) {
+		ax_load(params.params[0].str);
+		return;
+	}
+	unsigned op = param(&params, 0, 0) & 0xff;
+	unsigned g = param(&params, 1, 0) & 0xffff, s = param(&params, 2, 0) & 0xffff;
+	unsigned i = g * 32 + s;
+	switch (op) {
+	case 1:
+		ax_start(g, s, 0);
+		break;
+	case 2:
+		if (i < AX_STREAMS)
+			ax[i].state = 1;
+		break;
+	case 3: {
+		// start and wait until it ends (AI.exe 0x409c60)
+		if (i >= AX_STREAMS || !ax_loaded)
+			break;
+		present();
+		ax_start(g, s, 0);
+		unsigned guard = 0;
+		while (ax[i].state != 0xff && guard++ < 100000) {
+			ax_update(input_down(INPUT_CTRL));
+			vm_peek();
+			vm_delay(4);
+		}
+		ax[i].state = 0xff;
+		break;
+	}
+	case 4:
+		// the original passes g twice
+		if (g * 33 < AX_STREAMS)
+			ax[g * 33].state = 0xff;
+		break;
+	case 7:
+		for (unsigned k = 0; k < AX_STREAMS; k++) {
+			if (ax[k].state != 0xff)
+				ax[k].state = 1;
+		}
+		break;
+	case 10: case 11:
+		for (unsigned k = 0; k < AX_STREAMS; k++)
+			ax[k].state = 0xff;
+		break;
+	default:
+		break;
+	}
 }
 
 // ---- text and message window ----
@@ -872,9 +1221,13 @@ static void dbg_sl_wait(void);
 
 static void system_menu(void);
 
+static bool dbg_fast; // KZ_DBG_GOTO
+
 static void wait_click(void)
 {
 	dbg_sl_wait();
+	if (dbg_fast)
+		return;
 	present();
 	while (true) {
 		if (input_down(INPUT_CANCEL)) {
@@ -886,7 +1239,7 @@ static void wait_click(void)
 			continue;
 		}
 		if (input_down(INPUT_CTRL)) {
-			vm_peek();
+			kz_peek();
 			vm_delay(config.msg_skip_delay);
 			break;
 		}
@@ -894,7 +1247,7 @@ static void wait_click(void)
 			input_wait_until_up(INPUT_ACTIVATE);
 			break;
 		}
-		vm_peek();
+		kz_peek();
 		vm_delay(16);
 	}
 	freeze();
@@ -934,7 +1287,7 @@ static void stmt_wait(void)
 	vm_timer_t timer = vm_timer_create();
 	vm_timer_t target = timer + param(&params, 0, 0) * 20;
 	while (timer < target && !input_down(INPUT_CTRL)) {
-		vm_peek();
+		kz_peek();
 		vm_timer_tick(&timer, min(target - timer, 16));
 	}
 }
@@ -971,12 +1324,6 @@ static void stmt_surface_fill(void)
 	int x = param(&params, 0, 0), y = param(&params, 1, 0);
 	int w = (int)param(&params, 2, 0) - x + 1, h = (int)param(&params, 3, 0) - y + 1;
 	kz_fill(x, y, w, h, sv(SV_DST_SURFACE), 0);
-}
-
-// statements whose parameters we read and ignore for now
-static void stmt_ignore_params(void)
-{
-	PARAMS(params);
 }
 
 static void stmt_skip_dword(void)
@@ -1128,7 +1475,7 @@ static void stmt_menuexec(void)
 	int hover = -1;
 	unsigned result = 0;
 	while (!result) {
-		vm_peek();
+		vm_peek(); // buttons are drawn on the front surface: no animation here
 		vm_delay(16);
 		unsigned cx, cy;
 		cursor_get_pos(&cx, &cy);
@@ -1378,6 +1725,17 @@ static void stmt_save_point(void)
 	mem_set_var16(VAR16_SAVE_POINT, a);
 	mem_set_var4_packed(4013, msgwin_visible ? 1 : 0);
 	dbg_sl_save_point(a);
+	// test switch KZ_DBG_GOTO=N: clicks go by themselves until save point N
+	static int dbg_goto = -2;
+	if (dbg_goto == -2) {
+		const char *e = getenv("KZ_DBG_GOTO");
+		dbg_goto = e ? atoi(e) : -1;
+	}
+	if (dbg_goto >= 0) {
+		dbg_fast = a < dbg_goto;
+		if (!dbg_fast)
+			dbg_goto = -1;
+	}
 }
 
 static void replay_records(void);
@@ -1614,7 +1972,26 @@ static void replay_records(void)
 		if (r->val == 1)
 			kz_copy(x, y, w, h, 3, x, y, 2, true);
 	}
+	// animation: 9 = sheet into surface 8, 8 = .ax file, 10 = stream 0,val (AI.exe 0x43f510)
+	for (unsigned k = 0; k < AX_STREAMS; k++)
+		ax[k].state = 0xff;
+	struct record *ar = find_record(9);
+	if (ar && ar->name[0])
+		load_cg_surface(ar->name, SURF_AX_SHEET);
+	ar = find_record(8);
+	bool ax_ok = ar && ar->name[0] && ax_load(ar->name);
+	ar = find_record(10);
+	if (ar && ax_ok)
+		ax_start(0, ar->val, 0);
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, 1, 0, 0, SURF_SCREEN, false);
+	// 19: wave over test@.gcc (AI.exe 0x43f510)
+	wave_on = false;
+	if (find_record(19)) {
+		load_cg_surface("test@.gcc", 1);
+		kz_copy(0, 0, 320, SCREEN_H, 1, 640, 0, 1, true);
+		wave_start();
+		wave_frame();
+	}
 	audio_stop(AUDIO_CH_BGM);
 	for (int c = 0; c < 3; c++)
 		audio_stop(AUDIO_CH_SE(c));
@@ -2026,6 +2403,9 @@ static void back_to_title(void)
 	for (int c = 0; c < 3; c++)
 		audio_stop(AUDIO_CH_SE(c));
 	audio_voice_stop(0);
+	wave_on = false;
+	for (unsigned k = 0; k < AX_STREAMS; k++)
+		ax[k].state = 0xff;
 }
 
 static void system_menu(void)
@@ -2196,7 +2576,7 @@ static void stmt_voice(void)
 static void bgm_wait(void)
 {
 	while (audio_is_playing(AUDIO_CH_BGM) || audio_is_fading(AUDIO_CH_BGM)) {
-		vm_peek();
+		kz_peek();
 		vm_delay(16);
 	}
 }
@@ -2308,8 +2688,7 @@ static void util_fade(struct param_list *params)
 /*
  * Util 5 / 8 / 35: the picture prepared in surface 1 is brought to the screen
  * with a transition (5: rectangle in system variables 8..11, 8: x, y, w, h,
- * 35: whole screen with the mask NN.msk). All are cross-fades for now; the
- * stripe and mask effects come with step 9.
+ * 35: whole screen with the mask NN.msk).
  */
 static void bring_from_back(int x, int y, int w, int h, unsigned ms)
 {
@@ -2322,15 +2701,112 @@ static void util_rect_fade(struct param_list *params)
 	bring_from_back(sv(SV_CG_X), sv(SV_CG_Y), sv(SV_CG_W), sv(SV_CG_H), 400);
 }
 
-static void util_stripe(struct param_list *params)
+// test switch KZ_DBG_SLOW=n: effects n times slower (to take screenshots)
+static unsigned effect_slow(void)
 {
-	bring_from_back(param(params, 1, 0), param(params, 2, 0), param(params, 3, SCREEN_W),
-			param(params, 4, SCREEN_H), 400);
+	static int slow = -1;
+	if (slow < 0) {
+		const char *e = getenv("KZ_DBG_SLOW");
+		slow = e ? max(1, atoi(e)) : 1;
+	}
+	return slow;
 }
 
+static bool skip_effect(void)
+{
+	return input_down(INPUT_CTRL) || input_down(INPUT_SHIFT);
+}
+
+/*
+ * Util 8, x, y, w, h (AI.exe 0x43e933): surface 1's rectangle is drawn with its
+ * mask over the screen; the new picture replaces the old two rows per step,
+ * even rows from the top down and odd rows from the bottom up, ~1 ms a step.
+ */
+static void util_stripe(struct param_list *params)
+{
+	int x = param(params, 1, 0), y = param(params, 2, 0);
+	int w = param(params, 3, SCREEN_W), h = param(params, 4, SCREEN_H);
+	kz_copy(x, y, w, h, 1, x, y, SURF_SCREEN, true);
+	if (x < 0) { w += x; x = 0; }
+	if (y < 0) { h += y; y = 0; }
+	w = min(w, SCREEN_W - x);
+	h = min(h, SCREEN_H - y);
+	compose_to(SURF_NEW);
+	if (w > 0 && h > 1) {
+		unsigned steps = h / 2, done = 0;
+		const unsigned step_us = 1500 * effect_slow(); // the original waits for the next millisecond
+		uint32_t start = vm_get_ticks();
+		while (done < steps && !skip_effect()) {
+			unsigned due = min(steps, (vm_get_ticks() - start) * 1000 / step_us + 1);
+			for (; done < due; done++) {
+				int top = y + done * 2, bottom = y + h - 1 - done * 2;
+				kz_copy(x, top, w, 1, SURF_NEW, x, top, SURF_FRONT, false);
+				kz_copy(x, bottom, w, 1, SURF_NEW, x, bottom, SURF_FRONT, false);
+			}
+			vm_peek();
+			vm_delay(8);
+		}
+	}
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+}
+
+/*
+ * Util 35, n, 0 (AI.exe 0x43a0a0): wipe with NN.msk (sequence.ARC, 640x480
+ * bytes, top down). For frames F = 32, 64 .. 352 every pixel whose mask band
+ * k = m / 32 has started (0 < F - 32k <= 0x110) gets alpha min(255, F + 16 - m)
+ * and the new picture is blended over the screen with it, again every frame;
+ * then the new picture is copied. The frames are not timed in the original
+ * (one screen update each); we take 30 ms.
+ */
 static void util_mask_wipe(struct param_list *params)
 {
-	bring_from_back(0, 0, SCREEN_W, SCREEN_H, 500);
+	unsigned n = param(params, 1, 0);
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, 1, 0, 0, SURF_SCREEN, false);
+	compose_to(SURF_NEW);
+	char name[16];
+	snprintf(name, sizeof(name), "%02u.msk", n);
+	if (!seq_arc) {
+		char *path = path_get_icase("sequence.ARC");
+		if (path) {
+			seq_arc = archive_open(path, ARCHIVE_RAW);
+			free(path);
+		}
+	}
+	struct archive_data *d = seq_arc ? archive_get(seq_arc, name) : NULL;
+	if (!d || d->size < SCREEN_W * SCREEN_H) {
+		WARNING("mask not found: %s", name);
+		if (d)
+			archive_data_release(d);
+		kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+		return;
+	}
+	uint8_t *alpha = xcalloc(SCREEN_W, SCREEN_H);
+	SDL_Surface *nw = surf(SURF_NEW), *fr = surf(SURF_FRONT);
+	vm_timer_t timer = vm_timer_create();
+	for (int f = 0x20; f < 0x180 && !skip_effect(); f += 0x20) {
+		for (int yy = 0; yy < SCREEN_H; yy++) {
+			const uint8_t *m = d->data + yy * SCREEN_W;
+			uint8_t *a = alpha + yy * SCREEN_W;
+			uint8_t *np = px(nw, 0, yy), *fp = px(fr, 0, yy);
+			for (int xx = 0; xx < SCREEN_W; xx++, np += 3, fp += 3) {
+				int c = f - (m[xx] & 0xe0);
+				if (c > 0 && c <= 0x110)
+					a[xx] = min(255, f + 16 - m[xx]);
+				unsigned v = a[xx];
+				if (!v)
+					continue;
+				fp[0] += ((int)np[0] - fp[0]) * (int)v / 255;
+				fp[1] += ((int)np[1] - fp[1]) * (int)v / 255;
+				fp[2] += ((int)np[2] - fp[2]) * (int)v / 255;
+			}
+		}
+		gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
+		vm_peek();
+		vm_timer_tick(&timer, 30 * effect_slow());
+	}
+	free(alpha);
+	archive_data_release(d);
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
 }
 
 static void util_ignore(struct param_list *params)
@@ -2344,7 +2820,7 @@ static void util_wait_ms(struct param_list *params)
 	vm_timer_t timer = vm_timer_create();
 	vm_timer_t target = timer + ms;
 	while (timer < target && !input_down(INPUT_CTRL)) {
-		vm_peek();
+		kz_peek();
 		vm_timer_tick(&timer, min(target - timer, 16));
 	}
 }
@@ -2586,7 +3062,7 @@ struct game game_kawarazaki = {
 		[0x24] = stmt_surface_copy,
 		[0x25] = stmt_surface_copy_masked,
 		[0x27] = stmt_surface_fill,
-		[0x2e] = stmt_ignore_params,
+		[0x2e] = stmt_anim,
 		[0x2f] = stmt_load_bgm,
 		[0x30] = stmt_load_effect,
 		[0x31] = stmt_voice,
@@ -2606,7 +3082,7 @@ struct game game_kawarazaki = {
 		[8] = util_stripe,
 		[35] = util_mask_wipe,
 		[24] = util_records,
-		[34] = util_ignore,
+		[34] = util_wave,
 		[36] = util_ignore,
 		[37] = util_title_menu,
 		[38] = util_load_screen,
