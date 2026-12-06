@@ -2847,9 +2847,14 @@ static void util_stripe(struct param_list *params)
  * then the new picture is copied. The frames are not timed in the original
  * (one screen update each); we take 30 ms.
  */
-static void util_mask_wipe(struct param_list *params)
+/*
+ * AI.exe 0x43a0a0: wipe surface 1 onto the screen through mask NN.msk.  With
+ * abortable set (its last argument 1, used by Util 40) a mouse click ends the
+ * wipe early; returns true if it did.
+ */
+static bool mask_wipe(unsigned n, bool abortable)
 {
-	unsigned n = param(params, 1, 0);
+	bool aborted = false;
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, 1, 0, 0, SURF_SCREEN, false);
 	compose_to(SURF_NEW);
 	char name[16];
@@ -2868,12 +2873,16 @@ static void util_mask_wipe(struct param_list *params)
 			archive_data_release(d);
 		kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
 		fade_mode = false;
-		return;
+		return false;
 	}
 	uint8_t *alpha = xcalloc(SCREEN_W, SCREEN_H);
 	SDL_Surface *nw = surf(SURF_NEW), *fr = surf(SURF_FRONT);
 	vm_timer_t timer = vm_timer_create();
 	for (int f = 0x20; f < 0x180 && !skip_effect(); f += 0x20) {
+		if (abortable && (input_down(INPUT_ACTIVATE) || input_down(INPUT_CANCEL))) {
+			aborted = true;
+			break;
+		}
 		for (int yy = 0; yy < SCREEN_H; yy++) {
 			const uint8_t *m = d->data + yy * SCREEN_W;
 			uint8_t *a = alpha + yy * SCREEN_W;
@@ -2898,6 +2907,39 @@ static void util_mask_wipe(struct param_list *params)
 	archive_data_release(d);
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
 	fade_mode = false;
+	return aborted;
+}
+
+static void util_mask_wipe(struct param_list *params)
+{
+	mask_wipe(param(params, 1, 0), false);
+}
+
+/*
+ * Util 40 (AI.exe 0x43ad90), used by the bad endings OVER3/16/18 after the
+ * spg00 picture: spg01, spg01_1, spg01_2, spg02, spg03 and spg04 are wiped in
+ * one after another through 09.msk, then spg10..spg19 cycle (wipe after wipe,
+ * no other wait) until a click, right click or skip.
+ */
+static void util_spg_show(struct param_list *params)
+{
+	static const char *const intro[] = {
+		"spg01.gcc", "spg01_1.gcc", "spg01_2.gcc", "spg02.gcc", "spg03.gcc", "spg04.gcc"
+	};
+	for (unsigned i = 0; i < ARRAY_SIZE(intro); i++) {
+		load_cg_surface(intro[i], 1);
+		mask_wipe(9, false);
+	}
+	vm_peek();
+	for (unsigned i = 0; !input_down(INPUT_ACTIVATE) && !input_down(INPUT_CANCEL)
+			&& !input_down(INPUT_CTRL); i = (i + 1) % 10) {
+		char name[16];
+		snprintf(name, sizeof(name), "spg%02u.gcc", 10 + i);
+		load_cg_surface(name, 1);
+		if (mask_wipe(9, true))
+			break;
+		vm_peek();
+	}
 }
 
 static void util_ignore(struct param_list *params)
@@ -3788,6 +3830,7 @@ struct game game_kawarazaki = {
 		[36] = util_ignore,
 		[37] = util_title_menu,
 		[38] = util_load_screen,
+		[40] = util_spg_show,
 		[41] = util_music,
 		[42] = util_endings,
 		[43] = util_scenes,
