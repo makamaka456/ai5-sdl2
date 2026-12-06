@@ -96,7 +96,11 @@ enum {
 #define SURF_TITLE  7
 #define SURF_BACKUP 13   // what is under the message window
 #define SURF_WORK   14
-#define NR_ALL_SURFACES 15
+#define SURF_SELPARTS 15 // selparts.gcc (choice frame), loaded at start
+#define SURF_FRONT  16   // what the player currently sees
+#define SURF_NEW    17   // transition target
+#define SURF_SAVE   18   // surface 0 while a transition draws into it
+#define NR_ALL_SURFACES 19
 
 #define SCREEN_W 640
 #define SCREEN_H 480
@@ -106,7 +110,9 @@ enum {
 #define MSGWIN_H 104
 
 #define FONT_SIZE  16
-#define LINE_SPACE 18
+#define LINE_SPACE 20
+// the script gives the bottom of the first line; glyphs are drawn from the top
+#define TEXT_TOP_OFFSET 18
 
 static inline uint32_t sv(unsigned i)
 {
@@ -182,12 +188,27 @@ static bool clip_rect(SDL_Surface *src, int *sx, int *sy, int *w, int *h,
  * Copy a rectangle. With `masked`, the source mask is applied (soft alpha),
  * otherwise pixels and mask are copied as they are.
  */
+// the message window frame on surface 0 is gone when something is drawn over it
+static bool msgwin_visible = false;
+static bool msgwin_need_frame = true;
+
+static void touch_screen(int y, int h)
+{
+	if (y + h > MSGWIN_Y && y < MSGWIN_Y + MSGWIN_H)
+		msgwin_need_frame = true;
+}
+
 static void kz_copy_ex(int sx, int sy, int w, int h, unsigned si, int dx, int dy,
 		unsigned di, bool masked, unsigned gain)
 {
 	SDL_Surface *src = surf(si), *dst = surf(di);
 	if (!src || !dst)
 		VM_ERROR("Invalid surface: %u -> %u", si, di);
+	static int log = -1;
+	if (log < 0)
+		log = getenv("KZ_LOG") != NULL;
+	if (log)
+		NOTICE("copy%s %u(%d,%d) %dx%d -> %u(%d,%d)", masked ? "_masked" : "", si, sx, sy, w, h, di, dx, dy);
 	if (!clip_rect(src, &sx, &sy, &w, &h, dst, &dx, &dy))
 		return;
 	uint8_t *sa = alpha_plane[si], *da = alpha_plane[di];
@@ -223,6 +244,8 @@ static void kz_copy_ex(int sx, int sy, int w, int h, unsigned si, int dx, int dy
 		}
 	}
 	gfx_dirty(di, dx, dy, w, h);
+	if (di == SURF_SCREEN)
+		touch_screen(dy, h);
 }
 
 static void kz_copy(int sx, int sy, int w, int h, unsigned si, int dx, int dy,
@@ -249,6 +272,8 @@ static void kz_fill(int x, int y, int w, int h, unsigned i, uint32_t color)
 		memset(alpha_plane[i] + (y + row) * s->w + x, 255, w);
 	}
 	gfx_dirty(i, x, y, w, h);
+	if (i == SURF_SCREEN)
+		touch_screen(y, h);
 }
 
 /*
@@ -276,6 +301,8 @@ static void kz_draw_cg(unsigned i, struct cg *cg)
 		}
 	}
 	gfx_dirty(i, cx, cy, w, h);
+	if (i == SURF_SCREEN)
+		touch_screen(cy, h);
 }
 
 // "name.bmp" in the scripts is "name.gcc" in gcc.ARC
@@ -584,47 +611,170 @@ static void stmt_mescall(void)
 	frame->mes_name[0] = '\0';
 }
 
+static void ensure_frame(void);
+
+// ---- showing the screen ----
+/*
+ * Scripts draw into surface 0 while the display is frozen; the player sees
+ * SURF_FRONT, the last picture that was presented. The screen is presented when
+ * the script waits (click, delay, menu) and by the transition Utils.
+ */
+static void present(void)
+{
+	ensure_frame();
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_FRONT, false);
+	gfx_display_unfreeze();
+}
+
+static void freeze(void)
+{
+	gfx_display_freeze();
+}
+
+// result = front * (255 - a) / 255 + new * a / 255, written to surface 0
+static void kz_mix(int x, int y, int w, int h, unsigned a)
+{
+	SDL_Surface *f = surf(SURF_FRONT), *n = surf(SURF_NEW), *d = surf(SURF_SCREEN);
+	for (int r = 0; r < h; r++) {
+		uint8_t *fp = px(f, x, y + r), *np = px(n, x, y + r), *dp = px(d, x, y + r);
+		for (int c = 0; c < w * 3; c++)
+			dp[c] = (fp[c] * (255 - a) + np[c] * a) / 255;
+	}
+	gfx_dirty(SURF_SCREEN, x, y, w, h);
+}
+
+/*
+ * Cross-fade the displayed picture to either the new contents of surface 0
+ * (colour < 0) or a solid colour, in `ms` milliseconds (Shift/Ctrl skip).
+ */
+static void transition(int x, int y, int w, int h, int colour, unsigned ms)
+{
+	if (x < 0) { w += x; x = 0; }
+	if (y < 0) { h += y; y = 0; }
+	if (x + w > SCREEN_W) w = SCREEN_W - x;
+	if (y + h > SCREEN_H) h = SCREEN_H - y;
+	if (w <= 0 || h <= 0)
+		return;
+	ensure_frame();
+	kz_copy(x, y, w, h, SURF_SCREEN, x, y, SURF_SAVE, false);
+	if (colour < 0)
+		kz_copy(x, y, w, h, SURF_SCREEN, x, y, SURF_NEW, false);
+	else
+		kz_fill(x, y, w, h, SURF_NEW, colour);
+	gfx_display_unfreeze();
+	unsigned steps = ms / 16;
+	vm_timer_t timer = vm_timer_create();
+	for (unsigned i = 1; i <= steps && !input_down(INPUT_CTRL) && !input_down(INPUT_SHIFT); i++) {
+		kz_mix(x, y, w, h, i * 255 / steps);
+		vm_peek();
+		vm_timer_tick(&timer, 16);
+	}
+	kz_mix(x, y, w, h, 255);
+	vm_peek();
+	kz_copy(x, y, w, h, SURF_NEW, x, y, SURF_FRONT, false);
+	kz_copy(x, y, w, h, SURF_SAVE, x, y, SURF_SCREEN, false);
+	freeze();
+}
+
 // ---- text and message window ----
 
-static bool msgwin_visible = false;
+static int ini_int(const char *sec, const char *key, int def)
+{
+	const char *v = config_ini_get(sec, key);
+	return v ? atoi(v) : def;
+}
 
+/*
+ * The window picture marks its body with pure red; the original fills it with
+ * the INI colour ([MESSAGE] BGRED/GREEN/BLUE) mixed into the background by
+ * [MESSAGE] MIXED (share of the background, of 255). The frame itself is drawn with its mask.
+ */
 static void msgwin_draw_frame(void)
 {
-	kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_MSGWIN, 0, MSGWIN_Y, SURF_SCREEN, true);
+	int mixed = ini_int("MESSAGE", "MIXED", 64);
+	int col[3] = { ini_int("MESSAGE", "BGRED", 64), ini_int("MESSAGE", "BGGREEN", 64),
+		ini_int("MESSAGE", "BGBLUE", 64) };
+	SDL_Surface *src = surf(SURF_MSGWIN), *dst = surf(SURF_SCREEN);
+	for (int y = 0; y < MSGWIN_H; y++) {
+		uint8_t *sp = px(src, 0, y), *dp = px(dst, 0, MSGWIN_Y + y);
+		uint8_t *sa = alpha_plane[SURF_MSGWIN] + y * src->w;
+		for (int x = 0; x < SCREEN_W; x++, sp += 3, dp += 3) {
+			unsigned a = sa[x];
+			if (!a)
+				continue;
+			if (sp[0] == 255 && sp[1] == 0 && sp[2] == 0) {
+				for (int c = 0; c < 3; c++)
+					dp[c] += (col[c] - dp[c]) * (255 - mixed) / 255;
+			} else {
+				for (int c = 0; c < 3; c++)
+					dp[c] += ((int)sp[c] - dp[c]) * (int)a / 255;
+			}
+		}
+	}
+	gfx_dirty(SURF_SCREEN, 0, MSGWIN_Y, SCREEN_W, MSGWIN_H);
+}
+
+// draw the frame if it is wanted and surface 0 does not have it (saves what is under it)
+static void ensure_frame(void)
+{
+	if (!msgwin_visible || !msgwin_need_frame)
+		return;
+	kz_copy(0, MSGWIN_Y, SCREEN_W, MSGWIN_H, SURF_SCREEN, 0, 0, SURF_BACKUP, false);
+	msgwin_draw_frame();
+	msgwin_need_frame = false;
+}
+
+static void msgwin_reset_cursor(void)
+{
+	sv_set(SV_TEXT_X, sv(SV_AREA_X1));
+	sv_set(SV_TEXT_Y, sv(SV_AREA_Y1));
 }
 
 static void msgwin_show(void)
 {
-	if (msgwin_visible)
-		return;
-	kz_copy(0, MSGWIN_Y, SCREEN_W, MSGWIN_H, SURF_SCREEN, 0, 0, SURF_BACKUP, false);
-	msgwin_draw_frame();
 	msgwin_visible = true;
+	ensure_frame();
+	msgwin_reset_cursor();
 }
 
 static void msgwin_hide(void)
 {
 	if (!msgwin_visible)
 		return;
-	kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_BACKUP, 0, MSGWIN_Y, SURF_SCREEN, false);
+	if (!msgwin_need_frame)
+		kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_BACKUP, 0, MSGWIN_Y, SURF_SCREEN, false);
 	msgwin_visible = false;
+	msgwin_need_frame = true;
 }
 
+// wipe the text: back to the saved background, the frame comes back with the next text
 static void msgwin_clear_text(void)
 {
-	if (msgwin_visible) {
+	if (msgwin_visible && !msgwin_need_frame)
 		kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_BACKUP, 0, MSGWIN_Y, SURF_SCREEN, false);
-		msgwin_draw_frame();
-	}
-	sv_set(SV_TEXT_X, sv(SV_AREA_X1));
-	sv_set(SV_TEXT_Y, sv(SV_AREA_Y1));
+	msgwin_need_frame = true;
+	ensure_frame();
+	msgwin_reset_cursor();
 }
 
 static uint32_t text_fg = 0xffffff, text_bg = 0;
 
+// while choices are collected, text goes here instead of the screen
+static char *capture_buf = NULL;
+static size_t capture_len = 0;
+
 static void draw_text(const char *_text)
 {
+	if (capture_buf) {
+		size_t n = strlen(_text);
+		if (capture_len + n < 255) {
+			memcpy(capture_buf + capture_len, _text, n + 1);
+			capture_len += n;
+		}
+		return;
+	}
 	texthook_push(_text);
+	ensure_frame();
 	const uint8_t *text = (const uint8_t*)_text;
 
 	bool sjis = ai5_text_looks_sjis((const char*)text);
@@ -637,7 +787,7 @@ static void draw_text(const char *_text)
 	}
 
 	gfx_text_set_colors(text_bg, text_fg);
-	gfx_text_set_size(FONT_SIZE, 1);
+	gfx_text_set_size(FONT_SIZE, 2);
 
 	int x1 = sv(SV_AREA_X1), x2 = sv(SV_AREA_X2);
 	int x = sv(SV_TEXT_X), y = sv(SV_TEXT_Y);
@@ -650,7 +800,7 @@ static void draw_text(const char *_text)
 			x = x1;
 			y += LINE_SPACE;
 		}
-		gfx_text_draw_glyph(x, y, SURF_SCREEN, ch);
+		gfx_text_draw_glyph(x, y - TEXT_TOP_OFFSET, SURF_SCREEN, ch);
 		x += w;
 	}
 	sv_set(SV_TEXT_X, x);
@@ -701,19 +851,21 @@ static void stmt_text_clear(void)
 
 static void wait_click(void)
 {
+	present();
 	while (true) {
 		if (input_down(INPUT_CTRL)) {
 			vm_peek();
 			vm_delay(config.msg_skip_delay);
-			return;
+			break;
 		}
 		if (input_down(INPUT_ACTIVATE)) {
 			input_wait_until_up(INPUT_ACTIVATE);
-			return;
+			break;
 		}
 		vm_peek();
 		vm_delay(16);
 	}
+	freeze();
 }
 
 // commit_message(n): the text is complete, wait for a click and clear it
@@ -733,6 +885,7 @@ static void stmt_wait(void)
 		wait_click();
 		return;
 	}
+	present();
 	vm_timer_t timer = vm_timer_create();
 	vm_timer_t target = timer + param(&params, 0, 0) * 20;
 	while (timer < target && !input_down(INPUT_CTRL)) {
@@ -790,24 +943,157 @@ static void stmt_nop(void)
 {
 }
 
+static int sel_text_width(const char *text)
+{
+	const uint8_t *t = (const uint8_t*)text;
+	bool sjis = ai5_text_looks_sjis(text);
+	int w = 0;
+	while (*t) {
+		int ch;
+		bool zen = ai5_char_is_2byte_enc(*t, sjis);
+		t = (const uint8_t*)ai5_char_to_unicode_enc((const char*)t, &ch, sjis);
+		w += zen ? FONT_SIZE : FONT_SIZE / 2;
+	}
+	return w;
+}
+
 /*
  * menuexec no, mode: choices. Each case body of defmenu draws the label of a
  * choice (it sets var32[16] and prints text); the selected number (1-based)
- * goes to var32[18]. Step 5 placeholder: pick the first visible choice.
- * The real selection window (SpriteSel) is step 6.
+ * goes to var32[18]. Frame pieces are in selparts.gcc (10 tiles of 32x34:
+ * purple = normal, brown = selected; the red middle is filled with the INI
+ * [SELECT] colour C0..C4 mixed by MIXED). The original layout was not seen
+ * on screen (Wine stuck before the first choice): buttons are centred and
+ * stacked, which is an approximation.
  */
+#define SEL_TILE_W 32
+#define SEL_TILE_H 34
+#define SEL_EDGE   8
+#define SEL_MAX    16
+
+static void sel_draw_button(int x, int y, int w, int h, bool hot, const char *text,
+		int colour_no)
+{
+	int mixed = ini_int("SELECT", "MIXED", 160);
+	char key[3][8];
+	for (int c = 0; c < 3; c++)
+		snprintf(key[c], sizeof(key[c]), "C%d%c", colour_no, "RGB"[c]);
+	int col[3] = { ini_int("SELECT", key[0], 0), ini_int("SELECT", key[1], 0),
+		ini_int("SELECT", key[2], 0) };
+	int tx = (hot ? 5 : 0) * SEL_TILE_W;
+	SDL_Surface *src = surf(SURF_SELPARTS), *dst = surf(SURF_SCREEN);
+	for (int yy = 0; yy < h; yy++) {
+		// 9-slice: edges from the tile, the middle repeats its centre
+		int sy = yy < SEL_EDGE ? yy : (yy >= h - SEL_EDGE ? SEL_TILE_H - (h - yy) : SEL_EDGE + 1);
+		for (int xx = 0; xx < w; xx++) {
+			int sx = xx < SEL_EDGE ? xx : (xx >= w - SEL_EDGE ? SEL_TILE_W - (w - xx) : SEL_EDGE + 1);
+			uint8_t *sp = px(src, tx + sx, sy);
+			unsigned a = alpha_plane[SURF_SELPARTS][sy * src->w + tx + sx];
+			uint8_t *dp = px(dst, x + xx, y + yy);
+			if (!a)
+				continue;
+			if (sp[0] == 255 && sp[1] == 0 && sp[2] == 0) {
+				for (int c = 0; c < 3; c++)
+					dp[c] += (col[c] - dp[c]) * mixed / 255;
+			} else {
+				for (int c = 0; c < 3; c++)
+					dp[c] += ((int)sp[c] - dp[c]) * (int)a / 255;
+			}
+		}
+	}
+	gfx_text_set_colors(0, 0xffffff);
+	gfx_text_set_size(FONT_SIZE, 2);
+	int tx0 = x + (w - sel_text_width(text)) / 2;
+	const uint8_t *t = (const uint8_t*)text;
+	bool sjis = ai5_text_looks_sjis(text);
+	while (*t) {
+		int ch;
+		bool zen = ai5_char_is_2byte_enc(*t, sjis);
+		t = (const uint8_t*)ai5_char_to_unicode_enc((const char*)t, &ch, sjis);
+		gfx_text_draw_glyph(tx0, y + (h - FONT_SIZE) / 2 - 1, SURF_SCREEN, ch);
+		tx0 += zen ? FONT_SIZE : FONT_SIZE / 2;
+	}
+	gfx_dirty(SURF_SCREEN, x, y, w, h);
+}
+
 static void stmt_menuexec(void)
 {
 	PARAMS(params);
 	unsigned no = param(&params, 0, 0);
 	if (no >= AIW_MAX_MENUS)
 		VM_ERROR("Invalid menu index: %u", no);
-	static bool warned;
-	if (!warned) {
-		warned = true;
-		WARNING("menuexec: selection window not implemented (step 6), choosing the first entry");
+
+	// collect the visible choices and their labels
+	struct vm_pointer saved_ip = vm.ip;
+	unsigned n = 0;
+	char labels[SEL_MAX][256];
+	unsigned numbers[SEL_MAX];
+	for (unsigned i = 0; i < aiw_menu_nr_entries[no] && n < SEL_MAX; i++) {
+		if (aiw_menu_entries[no][i].cond_addr) {
+			vm.ip.ptr = aiw_menu_entries[no][i].cond_addr;
+			if (!game->vm.eval())
+				continue;
+		}
+		capture_buf = labels[n];
+		capture_buf[0] = '\0';
+		capture_len = 0;
+		vm.ip.ptr = aiw_menu_entries[no][i].body_addr;
+		game->vm.exec();
+		capture_buf = NULL;
+		numbers[n] = i + 1;
+		n++;
 	}
-	set_result(1);
+	vm.ip = saved_ip;
+	if (!n)
+		VM_ERROR("Menu %u has no choices", no);
+
+	present();
+	// remember the screen, lay out the buttons
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_WORK, false);
+	int bh = 34, gap = 10;
+	int total = n * bh + (n - 1) * gap;
+	int y0 = (SCREEN_H - total) / 2 - 20;
+	int bx[SEL_MAX], bw[SEL_MAX];
+	for (unsigned i = 0; i < n; i++) {
+		bw[i] = sel_text_width(labels[i]) + 40;
+		if (bw[i] < 160)
+			bw[i] = 160;
+		bx[i] = (SCREEN_W - bw[i]) / 2;
+		sel_draw_button(bx[i], y0 + i * (bh + gap), bw[i], bh, false, labels[i], i % 5);
+	}
+
+	int hover = -1;
+	unsigned result = 0;
+	while (!result) {
+		vm_peek();
+		vm_delay(16);
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		int h = -1;
+		for (unsigned i = 0; i < n; i++) {
+			int by = y0 + i * (bh + gap);
+			if ((int)cx >= bx[i] && (int)cx < bx[i] + bw[i] && (int)cy >= by && (int)cy < by + bh)
+				h = i;
+		}
+		if (h != hover) {
+			for (int k = 0; k < 2; k++) {
+				int i = k ? h : hover;
+				if (i < 0)
+					continue;
+				int by = y0 + i * (bh + gap);
+				kz_copy(bx[i], by, bw[i], bh, SURF_WORK, bx[i], by, SURF_SCREEN, false);
+				sel_draw_button(bx[i], by, bw[i], bh, k == 1, labels[i], i % 5);
+			}
+			hover = h;
+		}
+		if (hover >= 0 && input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			result = numbers[hover];
+		}
+	}
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_SCREEN, false);
+	freeze();
+	set_result(result);
 }
 
 // 0x35 a b: save point (step 8)
@@ -841,20 +1127,48 @@ static void util_msgwin_hide(struct param_list *params)
 	msgwin_hide();
 }
 
-// Util 3,n: 0 fade to black, 1 fade in to the back screen, 2 fade to white
+// Util 3,n: 0 fade to black, 1 cross-fade to the new screen, 2 fade to white
 static void util_fade(struct param_list *params)
 {
 	switch (param(params, 1, 1)) {
 	case 0:
-		gfx_display_fade_out(0, 500);
+		transition(0, 0, SCREEN_W, SCREEN_H, 0x000000, 500);
 		break;
 	case 2:
-		gfx_display_fade_out(0xffffff, 500);
+		transition(0, 0, SCREEN_W, SCREEN_H, 0xffffff, 500);
 		break;
 	default:
-		gfx_display_fade_in(500);
+		transition(0, 0, SCREEN_W, SCREEN_H, -1, 500);
 		break;
 	}
+}
+
+/*
+ * Util 5 / 8 / 35: the picture prepared in surface 1 is brought to the screen
+ * with a transition (5: rectangle in system variables 8..11, 8: x, y, w, h,
+ * 35: whole screen with the mask NN.msk). All are cross-fades for now; the
+ * stripe and mask effects come with step 9.
+ */
+static void bring_from_back(int x, int y, int w, int h, unsigned ms)
+{
+	kz_copy(x, y, w, h, 1, x, y, SURF_SCREEN, false);
+	transition(x, y, w, h, -1, ms);
+}
+
+static void util_rect_fade(struct param_list *params)
+{
+	bring_from_back(sv(SV_CG_X), sv(SV_CG_Y), sv(SV_CG_W), sv(SV_CG_H), 400);
+}
+
+static void util_stripe(struct param_list *params)
+{
+	bring_from_back(param(params, 1, 0), param(params, 2, 0), param(params, 3, SCREEN_W),
+			param(params, 4, SCREEN_H), 400);
+}
+
+static void util_mask_wipe(struct param_list *params)
+{
+	bring_from_back(0, 0, SCREEN_W, SCREEN_H, 500);
 }
 
 static void util_ignore(struct param_list *params)
@@ -864,6 +1178,7 @@ static void util_ignore(struct param_list *params)
 static void util_wait_ms(struct param_list *params)
 {
 	unsigned ms = param(params, 1, 0);
+	present();
 	vm_timer_t timer = vm_timer_create();
 	vm_timer_t target = timer + ms;
 	while (timer < target && !input_down(INPUT_CTRL)) {
@@ -941,6 +1256,7 @@ static void util_title_menu(struct param_list *params)
 	if (mem_get_var4_packed(152) == 1)
 		items[nr++] = (struct title_item) { 540, 6 }; // ending
 
+	present();
 	// logo (the red one) and buttons fade in over the background
 	for (unsigned g = 32; g <= 255; g += 32) {
 		kz_copy(TITLE_LOGO_X, TITLE_LOGO_Y, TITLE_LOGO_W, TITLE_LOGO_H, 2,
@@ -973,6 +1289,7 @@ static void util_title_menu(struct param_list *params)
 			title_draw_item(hover, &items[hover], 2, 255);
 			input_wait_until_up(INPUT_ACTIVATE);
 			title_draw_item(hover, &items[hover], 0, 255);
+			freeze();
 			set_result(items[hover].result);
 			return;
 		}
@@ -982,6 +1299,8 @@ static void util_title_menu(struct param_list *params)
 static void kz_init(void)
 {
 	alpha_init();
+	load_cg_surface("selparts.gcc", SURF_SELPARTS);
+	freeze();
 	text_fg = 0xffffff;
 	text_bg = 0;
 	sv_set(SV_AREA_X1, 32);
@@ -1011,6 +1330,10 @@ struct game game_kawarazaki = {
 		[12] = { 272, 184 },
 		[SURF_BACKUP] = { 640, 480 },
 		[SURF_WORK] = { 640, 480 },
+		[SURF_SELPARTS] = { 320, 68 },
+		[SURF_FRONT] = { 640, 480 },
+		[SURF_NEW] = { 640, 480 },
+		[SURF_SAVE] = { 640, 480 },
 	},
 	.bpp = 24,
 	.var4_size = VAR4_SIZE,
@@ -1093,6 +1416,9 @@ struct game game_kawarazaki = {
 		[1] = util_msgwin_show,
 		[2] = util_msgwin_hide,
 		[3] = util_fade,
+		[5] = util_rect_fade,
+		[8] = util_stripe,
+		[35] = util_mask_wipe,
 		[24] = util_ignore,
 		[34] = util_ignore,
 		[36] = util_ignore,
