@@ -7,7 +7,9 @@ nent = int(os.environ.get('NENT', '9'))
 def diff(a, b):
     d = ImageChops.difference(Image.open(a).convert('RGB'), Image.open(b).convert('RGB'))
     return sum(ImageStat.Stat(d).mean) / 3
-wait(5); move(300, 450); wait(0.5); shot(tag + '_ref')
+wait(5)
+if os.environ.get('SCENEMODE'): click(350, 20); wait(1.5)  # TINA opens in CG mode
+move(300, 450); wait(0.5); shot(tag + '_ref')
 ref = f'/tmp/k2run/{tag}_ref.png'
 res = []
 for n in range(nent):
