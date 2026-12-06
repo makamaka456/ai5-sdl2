@@ -68,8 +68,7 @@ void nonomura_backlog_view(void);
 void nonomura_settings_screen(void);
 void k8_config_screen(void);
 void nonomura_options_commit(void);
-unsigned nonomura_voice_serial(void);
-bool nonomura_voice_play_pending(void);
+bool k8_voice_play_pending(void);
 unsigned nonomura_backlog_last_chars(void);
 unsigned nonomura_backlog_count(void);
 char *nonomura_backlog_entry_utf8(unsigned i);
@@ -542,9 +541,7 @@ static void wait_message(void)
 	unsigned delay = 500 + (unsigned)(25.5 * (10 - speed) * (nonomura_backlog_last_chars() / 2));
 	const char *voice_on = config_ini_get("Voice", "IsVoice");
 	// the voice queued by the script starts when the wait begins (0x434b66)
-	unsigned serial0 = nonomura_voice_serial();
-	nonomura_voice_play_pending();
-	bool has_voice = nonomura_voice_serial() != serial0 && (!voice_on || atoi(voice_on) == 1);
+	bool has_voice = k8_voice_play_pending() && (!voice_on || atoi(voice_on) == 1);
 	unsigned t0 = SDL_GetTicks();
 	if (getenv("K8_DEBUG_MES"))
 		NOTICE("auto: voice %d (IsVoice %s) chars %u delay %u", has_voice,

@@ -6,6 +6,7 @@
  * (at your option) any later version.
  */
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,6 +15,7 @@
 #include "ai5/mes.h"
 
 #include "asset.h"
+#include "audio.h"
 #include "game.h"
 #include "gfx.h"
 #include "ini.h"
@@ -103,6 +105,53 @@ static void k8_voice_archives(void)
 {
 	const char *t = config_ini_get("Voice", "TINA");
 	asset_set_voice2_archive(!t || atoi(t) ? "ELFIMAGE/tina1.arc" : "ELFIMAGE/tina2.arc");
+}
+
+/*
+ * System.function[7] (voice). The scripts only queue the voice with mode 2;
+ * the message window starts it when its wait begins (AI5WIN.exe 0x434b66:
+ * System[7](3)), so the queue lives here, not in nonomura.c. The other modes
+ * (0 play now, 1 stop, 4 playing?) are those of Nonomura Byouin.
+ */
+static void (*nonomura_voice_fn)(struct param_list *params);
+static char voice_queued[STRING_PARAM_SIZE];
+static bool voice_pending;
+
+bool k8_voice_play_pending(void)
+{
+	if (!(mem_get_sysvar16(mes_sysvar16_flags) & 0x100) || !voice_pending)
+		return false;
+	voice_pending = false;
+	audio_voice_stop(0);
+	const char *on = config_ini_get("Voice", "IsVoice");
+	if (on && !atoi(on))
+		return false;
+	const char *v = config_ini_get("Voice", "Volume");
+	int n = v ? atoi(v) : 10;
+	audio_set_volume(AUDIO_CH_VOICE0, n >= 10 ? AUDIO_VOLUME_MAX : n <= 0 ? AUDIO_VOLUME_MIN
+			: (int)(2000.f * log10f((float)n / 10)));
+	audio_voice_play(voice_queued, 0);
+	return true;
+}
+
+static void kakyuusei2008_voice(struct param_list *params)
+{
+	switch (vm_expr_param(params, 0)) {
+	case 1:
+		voice_pending = false;
+		break;
+	case 2:
+		snprintf(voice_queued, sizeof(voice_queued), "%s", vm_string_param(params, 1));
+		voice_pending = true;
+		return;
+	case 3:
+		k8_voice_play_pending();
+		return;
+	case 5:
+		mem_set_var32(18, voice_pending);
+		return;
+	}
+	nonomura_voice_fn(params);
 }
 
 static void kakyuusei2008_update(void)
@@ -256,6 +305,8 @@ static void kakyuusei2008_register(void)
 	g->mem_init = kakyuusei2008_mem_init;
 	nonomura_mem_restore_fn = game_nonomura.mem_restore;
 	g->mem_restore = kakyuusei2008_mem_restore;
+	nonomura_voice_fn = game_nonomura.sys[7];
+	g->sys[7] = kakyuusei2008_voice;
 	nonomura_sys10_fn = game_nonomura.sys[10];
 	g->sys[10] = kakyuusei2008_sys10;
 	g->var4_size = 0x2000;
