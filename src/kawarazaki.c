@@ -1872,8 +1872,115 @@ static unsigned screen_hash(void)
 	return h;
 }
 
+/*
+ * Test switch KZ_DBG_SLALL=K: every K-th save point save slot 1 and remember
+ * the screen of the first click wait after it (A); three save points later
+ * load slot 1 and compare the first click wait screen (B) with A. Differences
+ * are logged ("SLALL ...") and both screens go to KZ_DBG_SLDIR (default
+ * /tmp/kzt/sl) as PPM. Runs again and again (faces drawn from pieces).
+ */
+static int dbg_all_phase, dbg_all_since;
+static unsigned dbg_all_count, dbg_all_point;
+static char dbg_all_name[32];
+static uint8_t *dbg_all_a;
+static bool dbg_all_wave;
+
+static void dbg_all_dump(const char *tag, const uint8_t *img)
+{
+	const char *d = getenv("KZ_DBG_SLDIR");
+	char path[256];
+	snprintf(path, sizeof(path), "%s/%s_%s_%u_%s.ppm", d ? d : "/tmp/kzt/sl", dbg_all_name,
+			tag, dbg_all_point, "x");
+	FILE *f = fopen(path, "wb");
+	if (!f)
+		return;
+	fprintf(f, "P6 %d %d 255\n", SCREEN_W, SCREEN_H);
+	fwrite(img, 3, SCREEN_W * SCREEN_H, f);
+	fclose(f);
+}
+
+static void dbg_all_save_point(unsigned a, unsigned k)
+{
+	if (dbg_all_phase == 0) {
+		if (++dbg_all_count % k)
+			return;
+		save_slot(1);
+		snprintf(dbg_all_name, sizeof(dbg_all_name), "%s", mem_mes_name());
+		dbg_all_point = a;
+		dbg_all_phase = 1;
+	} else if (dbg_all_phase == 2 && ++dbg_all_since >= 3) {
+		dbg_all_phase = 3;
+		load_slot(1);
+	}
+}
+
+static void dbg_all_wait(void)
+{
+	if (dbg_all_phase != 1 && dbg_all_phase != 3)
+		return;
+	if (!dbg_all_a)
+		dbg_all_a = malloc(SCREEN_W * SCREEN_H * 3);
+	// let the animations draw their first frames (as the player would see
+	// the screen a moment later), unless the waves make it pointless
+	if (!wave_on) {
+		uint32_t t0 = vm_get_ticks();
+		while (vm_get_ticks() - t0 < 300) {
+			kz_peek();
+			SDL_Delay(5);
+		}
+	}
+	compose_to(SURF_FRONT);
+	SDL_Surface *s = surf(SURF_FRONT);
+	if (dbg_all_phase == 1) {
+		for (int y = 0; y < SCREEN_H; y++)
+			memcpy(dbg_all_a + y * SCREEN_W * 3, px(s, 0, y), SCREEN_W * 3);
+		dbg_all_wave = wave_on;
+		dbg_all_phase = 2;
+		dbg_all_since = 0;
+		return;
+	}
+	if (dbg_all_wave || wave_on) {
+		// the wave draws its first frame 80 ms later: not comparable
+		NOTICE("SLALL %s point %u: skipped (wave)", dbg_all_name, dbg_all_point);
+		dbg_all_phase = 0;
+		return;
+	}
+	unsigned diff = 0, scene_diff = 0;
+	int x0 = SCREEN_W, y0 = SCREEN_H, x1 = -1, y1 = -1;
+	for (int y = 0; y < SCREEN_H; y++) {
+		const uint8_t *p = px(s, 0, y), *q = dbg_all_a + y * SCREEN_W * 3;
+		for (int x = 0; x < SCREEN_W; x++) {
+			if (p[x*3] != q[x*3] || p[x*3+1] != q[x*3+1] || p[x*3+2] != q[x*3+2]) {
+				diff++;
+				if (y < 376)
+					scene_diff++;
+				if (x < x0) x0 = x;
+				if (x > x1) x1 = x;
+				if (y < y0) y0 = y;
+				if (y > y1) y1 = y;
+			}
+		}
+	}
+	NOTICE("SLALL %s point %u: diff %.3f%% (%u px) scene(y<376) %u px bbox %d,%d-%d,%d", dbg_all_name,
+			dbg_all_point, diff * 100.0 / (SCREEN_W * SCREEN_H), diff, scene_diff, x0, y0, x1, y1);
+	if (scene_diff) {
+		dbg_all_dump("A", dbg_all_a);
+		uint8_t *b = malloc(SCREEN_W * SCREEN_H * 3);
+		for (int y = 0; y < SCREEN_H; y++)
+			memcpy(b + y * SCREEN_W * 3, px(s, 0, y), SCREEN_W * 3);
+		dbg_all_dump("B", b);
+		free(b);
+	}
+	dbg_all_phase = 0;
+}
+
 static void dbg_sl_save_point(unsigned a)
 {
+	const char *ea = getenv("KZ_DBG_SLALL");
+	if (ea) {
+		dbg_all_save_point(a, atoi(ea) > 0 ? atoi(ea) : 1);
+		return;
+	}
 	const char *e = getenv("KZ_DBG_SL");
 	if (!e)
 		return;
@@ -1890,6 +1997,10 @@ static void dbg_sl_save_point(unsigned a)
 
 static void dbg_sl_wait(void)
 {
+	if (getenv("KZ_DBG_SLALL")) {
+		dbg_all_wait();
+		return;
+	}
 	if (dbg_sl_phase == 1) {
 		dbg_sl_hash1 = screen_hash();
 		NOTICE("SLTEST hash before: %08x", dbg_sl_hash1);
@@ -3698,6 +3809,13 @@ static void kz_update(void)
 
 static void kz_init(void)
 {
+	// test switch KZ_DBG_SET32 also applies at startup (for scripts started directly)
+	const char *e32 = getenv("KZ_DBG_SET32");
+	for (const char *p = e32; p && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL) {
+		unsigned i, v;
+		if (sscanf(p, "%u:%u", &i, &v) == 2 && i < NR_VAR32)
+			mem_set_var32(i, v);
+	}
 	alpha_init();
 	sound_init();
 	load_cg_surface("selparts.gcc", SURF_SELPARTS);
