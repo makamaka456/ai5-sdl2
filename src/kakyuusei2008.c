@@ -113,6 +113,15 @@ static void k8_voice_archives(void)
  * System[7](3)), so the queue lives here, not in nonomura.c. The other modes
  * (0 play now, 1 stop, 4 playing?) are those of Nonomura Byouin.
  */
+void k8_kr_picture(const char *name, unsigned dst);
+static void (*nonomura_load_image_fn)(struct param_list *params);
+static void kakyuusei2008_load_image(struct param_list *params)
+{
+	nonomura_load_image_fn(params);
+	if (params->nr_params > 0 && params->params[0].type == MES_PARAM_STRING)
+		k8_kr_picture(params->params[0].str, mem_get_sysvar16(mes_sysvar16_dst_surface));
+}
+
 static void (*nonomura_voice_fn)(struct param_list *params);
 static char voice_queued[STRING_PARAM_SIZE];
 static bool voice_pending;
@@ -340,6 +349,8 @@ static void kakyuusei2008_register(void)
 	g->mem_init = kakyuusei2008_mem_init;
 	nonomura_mem_restore_fn = game_nonomura.mem_restore;
 	g->mem_restore = kakyuusei2008_mem_restore;
+	nonomura_load_image_fn = game_nonomura.sys[9];
+	g->sys[9] = kakyuusei2008_load_image;
 	nonomura_voice_fn = game_nonomura.sys[7];
 	g->sys[7] = kakyuusei2008_voice;
 	nonomura_sys10_fn = game_nonomura.sys[10];

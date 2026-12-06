@@ -78,7 +78,8 @@ static bool enabled(int id)
 {
 	if (id < 1 || id > 14)
 		return false;
-	return !girl_var4[id] || memory_raw[0x80 + girl_var4[id]] == 1;
+	// test: K8_DEBUG_GIRLS_ALL=1 shows every girl
+	return !girl_var4[id] || memory_raw[0x80 + girl_var4[id]] == 1 || getenv("K8_DEBUG_GIRLS_ALL");
 }
 
 static void load_rects(void)

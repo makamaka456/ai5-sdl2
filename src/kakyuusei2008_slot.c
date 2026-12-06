@@ -64,6 +64,8 @@ static const int reel_x[3] = { 200, 284, 368 };
 static const int stop_src_x[3] = { 0x40, 0x88, 0xc8 };
 static const int stop_x[3] = { 200, 288, 368 };
 
+void k8_kr_slot_buttons(void);
+
 struct a6_rect { uint16_t id, x1, y1, x2, y2; };
 
 static struct {
@@ -221,6 +223,7 @@ static void key_move(int dir)
 void k8_util_slot(struct param_list *params)
 {
 	(void)params;
+	k8_kr_slot_buttons();
 	memset(&slot, 0, sizeof(slot));
 	load_rects();
 	for (int i = 0; i < 3; i++) {
