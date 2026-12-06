@@ -32,6 +32,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <string.h>
@@ -725,18 +726,41 @@ static void msgwin_hide(void)
 }
 
 static uint32_t text_fg = 0xffffff, text_bg = 0;
-static char last_memo[64]; // last text, shown in the save lists
 
 struct glyph { int16_t x, y; uint32_t ch, fg, bg; };
 #define MAX_GLYPHS 2048
 static struct glyph glyphs[MAX_GLYPHS];
 static unsigned nr_glyphs;
 
+// the text of the message being shown, and the last ones (backlog)
+static char cur_text[512]; // UTF-8
+#define BACKLOG_MAX 100
+static char backlog[BACKLOG_MAX][512];
+static unsigned backlog_count;
+
 // wipe the text (the window stays)
 static void msgwin_clear_text(void)
 {
 	nr_glyphs = 0;
 	msgwin_reset_cursor();
+}
+
+static void append_utf8(char *buf, size_t size, unsigned ch)
+{
+	size_t n = strlen(buf);
+	if (n + 4 >= size)
+		return;
+	if (ch < 0x80) {
+		buf[n++] = ch;
+	} else if (ch < 0x800) {
+		buf[n++] = 0xc0 | (ch >> 6);
+		buf[n++] = 0x80 | (ch & 0x3f);
+	} else {
+		buf[n++] = 0xe0 | (ch >> 12);
+		buf[n++] = 0x80 | ((ch >> 6) & 0x3f);
+		buf[n++] = 0x80 | (ch & 0x3f);
+	}
+	buf[n] = 0;
 }
 
 // the scene + message window + text, into surface `dst`
@@ -767,7 +791,7 @@ static void draw_text(const char *_text)
 		return;
 	}
 	texthook_push(_text);
-	snprintf(last_memo, sizeof(last_memo), "%s", _text);
+
 	const uint8_t *text = (const uint8_t*)_text;
 
 	bool sjis = ai5_text_looks_sjis((const char*)text);
@@ -792,6 +816,7 @@ static void draw_text(const char *_text)
 		}
 		if (nr_glyphs < MAX_GLYPHS)
 			glyphs[nr_glyphs++] = (struct glyph) { x, y, ch, text_fg, text_bg };
+		append_utf8(cur_text, sizeof(cur_text), ch);
 		x += w;
 	}
 	sv_set(SV_TEXT_X, x);
@@ -834,19 +859,32 @@ static void stmt_set_text_color(void)
 	text_bg = param(&params, 1, 0);
 }
 
+static void backlog_add(void);
+
 static void stmt_text_clear(void)
 {
 	PARAMS(params);
+	backlog_add();
 	msgwin_clear_text();
 }
 
 static void dbg_sl_wait(void);
+
+static void system_menu(void);
 
 static void wait_click(void)
 {
 	dbg_sl_wait();
 	present();
 	while (true) {
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			system_menu();
+			if (kz_unwinding)
+				return;
+			present();
+			continue;
+		}
 		if (input_down(INPUT_CTRL)) {
 			vm_peek();
 			vm_delay(config.msg_skip_delay);
@@ -863,11 +901,24 @@ static void wait_click(void)
 }
 
 // commit_message(n): the text is complete, wait for a click and clear it
+static void backlog_add(void)
+{
+	if (!cur_text[0])
+		return;
+	if (backlog_count == BACKLOG_MAX) {
+		memmove(backlog[0], backlog[1], sizeof(backlog[0]) * (BACKLOG_MAX - 1));
+		backlog_count--;
+	}
+	memcpy(backlog[backlog_count++], cur_text, sizeof(cur_text));
+	cur_text[0] = 0;
+}
+
 static void stmt_commit_message(void)
 {
 	PARAMS(params);
 	texthook_commit();
 	wait_click();
+	backlog_add();
 	audio_voice_stop(0);
 	msgwin_clear_text();
 }
@@ -937,16 +988,35 @@ static void stmt_nop(void)
 {
 }
 
+// UI strings of ours are UTF-8, game text is in the script encoding
+static bool label_utf8;
+
+static int label_next(const uint8_t **t, bool sjis, bool *wide)
+{
+	int ch;
+	if (label_utf8) {
+		const uint8_t *p = *t;
+		if (p[0] < 0x80) { ch = p[0]; *t += 1; }
+		else if ((p[0] & 0xe0) == 0xc0) { ch = ((p[0] & 0x1f) << 6) | (p[1] & 0x3f); *t += 2; }
+		else if ((p[0] & 0xf0) == 0xe0) { ch = ((p[0] & 0x0f) << 12) | ((p[1] & 0x3f) << 6) | (p[2] & 0x3f); *t += 3; }
+		else { ch = '?'; *t += 1; }
+		*wide = ch >= 0x1100;
+		return ch;
+	}
+	*wide = ai5_char_is_2byte_enc(**t, sjis);
+	*t = (const uint8_t*)ai5_char_to_unicode_enc((const char*)*t, &ch, sjis);
+	return ch;
+}
+
 static int sel_text_width(const char *text)
 {
 	const uint8_t *t = (const uint8_t*)text;
-	bool sjis = ai5_text_looks_sjis(text);
+	bool sjis = !label_utf8 && ai5_text_looks_sjis(text);
 	int w = 0;
 	while (*t) {
-		int ch;
-		bool zen = ai5_char_is_2byte_enc(*t, sjis);
-		t = (const uint8_t*)ai5_char_to_unicode_enc((const char*)t, &ch, sjis);
-		w += zen ? FONT_SIZE : FONT_SIZE / 2;
+		bool wide;
+		label_next(&t, sjis, &wide);
+		w += wide ? FONT_SIZE : FONT_SIZE / 2;
 	}
 	return w;
 }
@@ -999,13 +1069,12 @@ static void sel_draw_button(int x, int y, int w, int h, bool hot, const char *te
 	gfx_text_set_size(FONT_SIZE, 2);
 	int tx0 = x + (w - sel_text_width(text)) / 2;
 	const uint8_t *t = (const uint8_t*)text;
-	bool sjis = ai5_text_looks_sjis(text);
+	bool sjis = !label_utf8 && ai5_text_looks_sjis(text);
 	while (*t) {
-		int ch;
-		bool zen = ai5_char_is_2byte_enc(*t, sjis);
-		t = (const uint8_t*)ai5_char_to_unicode_enc((const char*)t, &ch, sjis);
+		bool wide;
+		int ch = label_next(&t, sjis, &wide);
 		gfx_text_draw_glyph(tx0, y + (h - FONT_SIZE) / 2 - 1, SURF_FRONT, ch);
-		tx0 += zen ? FONT_SIZE : FONT_SIZE / 2;
+		tx0 += wide ? FONT_SIZE : FONT_SIZE / 2;
 	}
 	gfx_dirty(SURF_FRONT, x, y, w, h);
 }
@@ -1236,14 +1305,18 @@ static void slots_store(void)
 	save_write("savedata/KZSLOT.DAT", slots, sizeof(slots));
 }
 
+// a slot counts when its file exists and names a script we have
 static bool slot_used(unsigned n)
 {
 	uint8_t head[32];
-	char *p = save_read_path(flag_name(n));
-	if (!p)
+	if (!save_read(flag_name(n), head, sizeof(head)) || !head[0])
 		return false;
-	free(p);
-	return save_read(flag_name(n), head, sizeof(head)) && head[0] != 0;
+	head[31] = 0;
+	struct archive_data *d = asset_mes_load((const char*)head);
+	if (!d)
+		return false;
+	archive_data_release(d);
+	return true;
 }
 
 static void save_slot(unsigned n)
@@ -1256,7 +1329,11 @@ static void save_slot(unsigned n)
 	if (n >= 1 && n <= NR_SLOTS) {
 		slots[n].time = (uint32_t)time(NULL);
 		memset(slots[n].memo, 0, sizeof(slots[n].memo));
-		strncpy(slots[n].memo, last_memo, sizeof(slots[n].memo) - 1);
+		// the message on screen, cut at a character boundary
+		size_t len = min(strlen(cur_text), sizeof(slots[n].memo) - 1);
+		while (len > 0 && (cur_text[len] & 0xc0) == 0x80)
+			len--;
+		memcpy(slots[n].memo, cur_text, len);
 		slots_store();
 	}
 }
@@ -1316,7 +1393,7 @@ static const uint8_t end_code[8] = { 0xff };
 static bool load_slot(unsigned n)
 {
 	uint8_t buf[SAVE_SIZE];
-	if (!save_read(flag_name(n), buf, SAVE_SIZE) || !buf[0])
+	if (!slot_used(n) || !save_read(flag_name(n), buf, SAVE_SIZE))
 		return false;
 	// the common flags are not part of a slot: keep what was reached so far
 	uint8_t common[VAR4_SIZE];
@@ -1338,6 +1415,7 @@ static bool load_slot(unsigned n)
 	read_records(n);
 	msgwin_visible = mem_get_var4_packed(4013) == 1;
 	nr_glyphs = 0;
+	cur_text[0] = 0;
 	replay_records();
 	present();
 	freeze();
@@ -1550,6 +1628,473 @@ static void replay_records(void)
 	}
 }
 
+// ---- save / load screens ----
+/*
+ * 40 slots, 10 per page. The panels are sl_save.gcc / sl_load.gcc (624x464 at
+ * (8,8)); the ten black rows are at x 37..542, y 50 + 40 i (20 high), the page
+ * tabs and the close button on the right. Rows show "No.NN date memo".
+ */
+#define PANEL_X 8
+#define PANEL_Y 8
+#define ROW_X   (PANEL_X + 37)
+#define ROW_Y   (PANEL_Y + 50)
+#define ROW_W   506
+#define ROW_H   20
+#define ROW_PITCH 40
+#define TAB_X   (PANEL_X + 556)
+#define TAB_W   44
+static const int tab_y[5][2] = { {48, 112}, {120, 186}, {192, 262}, {264, 338}, {344, 432} };
+
+static int draw_label(unsigned dst, int x, int y, const char *text, uint32_t fg)
+{
+	gfx_text_set_colors(0, fg);
+	gfx_text_set_size(FONT_SIZE, 2);
+	bool sjis = !label_utf8 && ai5_text_looks_sjis(text);
+	const uint8_t *t = (const uint8_t*)text;
+	int x0 = x;
+	while (*t) {
+		bool wide;
+		int ch = label_next(&t, sjis, &wide);
+		gfx_text_draw_glyph(x, y, dst, ch);
+		x += wide ? FONT_SIZE : FONT_SIZE / 2;
+	}
+	return x - x0;
+}
+
+// "No.NN  date  memo": the memo is game text; the empty marker is ours
+static void slot_text(unsigned n, char *out, size_t size, bool *ours)
+{
+	*ours = false;
+	if (!slot_used(n)) {
+		*ours = true;
+		snprintf(out, size, "No.%02u  비어 있음", n);
+		return;
+	}
+	slots_load();
+	time_t t = slots[n].time;
+	if (!t) {
+		char *p = save_read_path(flag_name(n));
+		struct stat st;
+		if (p && stat(p, &st) == 0)
+			t = st.st_mtime;
+		free(p);
+	}
+	struct tm *tm = localtime(&t);
+	char when[32] = "";
+	if (tm)
+		strftime(when, sizeof(when), "%Y/%m/%d %H:%M", tm);
+	*ours = true;
+	snprintf(out, size, "No.%02u  %s  %s", n, when, slots[n].memo);
+}
+
+static void slot_draw(const char *panel, unsigned page, bool save_mode)
+{
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
+	(void)panel;
+	for (unsigned i = 0; i < 10; i++) {
+		char line[160];
+		bool ours;
+		slot_text(page * 10 + i + 1, line, sizeof(line), &ours);
+		bool used = slot_used(page * 10 + i + 1);
+		label_utf8 = ours;
+		draw_label(SURF_FRONT, ROW_X + 16, ROW_Y + i * ROW_PITCH + 7, line,
+				used ? 0xffffff : 0x808080);
+		label_utf8 = false;
+	}
+	// current page tab: cyan frame
+	int ty = PANEL_Y + tab_y[page][0], th = tab_y[page][1] - tab_y[page][0];
+	kz_fill(TAB_X, ty, TAB_W, 2, SURF_FRONT, 0x00e0ff);
+	kz_fill(TAB_X, ty + th - 2, TAB_W, 2, SURF_FRONT, 0x00e0ff);
+	kz_fill(TAB_X, ty, 2, th, SURF_FRONT, 0x00e0ff);
+	kz_fill(TAB_X + TAB_W - 2, ty, 2, th, SURF_FRONT, 0x00e0ff);
+	(void)save_mode;
+}
+
+static bool slot_confirm(const char *question)
+{
+	label_utf8 = true;
+	kz_fill(150, 180, 340, 120, SURF_FRONT, 0x805040);
+	kz_fill(154, 184, 332, 112, SURF_FRONT, 0x181818);
+	int w = sel_text_width(question);
+	draw_label(SURF_FRONT, 320 - w / 2, 200, question, 0xffffff);
+	const int bx[2] = { 180, 340 };
+	const char *names[2] = { "확인", "취소" };
+	for (int i = 0; i < 2; i++)
+		sel_draw_button(bx[i], 245, 120, 34, false, names[i], i);
+	int hover = -1, result = -1;
+	while (result < 0) {
+		vm_peek();
+		vm_delay(16);
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		int h = -1;
+		for (int i = 0; i < 2; i++) {
+			if ((int)cx >= bx[i] && (int)cx < bx[i] + 120 && (int)cy >= 245 && (int)cy < 279)
+				h = i;
+		}
+		if (h != hover) {
+			for (int i = 0; i < 2; i++)
+				sel_draw_button(bx[i], 245, 120, 34, i == h, names[i], i);
+			hover = h;
+		}
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			result = 0;
+		} else if (hover >= 0 && input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			result = hover == 0;
+		}
+	}
+	label_utf8 = false;
+	return result == 1;
+}
+
+// returns when the screen is closed or a slot was loaded
+static void slot_screen(bool save_mode)
+{
+	present();
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_SAVE, false); // what to return to
+	// panel on a copy of the picture, kept in SURF_WORK
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_NEW, false);
+	{
+		unsigned keep = sv(SV_DST_SURFACE);
+		load_cg_surface(save_mode ? "sl_save.gcc" : "sl_load.gcc", SURF_WORK);
+		sv_set(SV_DST_SURFACE, keep);
+	}
+	// SURF_WORK now has the panel at (0,0); put it over the picture at (8,8)
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+	kz_copy(0, 0, 624, 464, SURF_WORK, PANEL_X, PANEL_Y, SURF_FRONT, true);
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_WORK, false);
+
+	unsigned page = 0;
+	bool redraw = true;
+	while (true) {
+		if (redraw) {
+			slot_draw(NULL, page, save_mode);
+			redraw = false;
+		}
+		vm_peek();
+		vm_delay(16);
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			break;
+		}
+		if (!input_down(INPUT_ACTIVATE))
+			continue;
+		input_wait_until_up(INPUT_ACTIVATE);
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		// tabs / close
+		int hit = -1;
+		for (int t = 0; t < 5; t++) {
+			if ((int)cx >= TAB_X && (int)cx < TAB_X + TAB_W && (int)cy >= PANEL_Y + tab_y[t][0]
+					&& (int)cy < PANEL_Y + tab_y[t][1])
+				hit = t;
+		}
+		if (hit == 4)
+			break;
+		if (hit >= 0) {
+			page = hit;
+			redraw = true;
+			continue;
+		}
+		if ((int)cx < ROW_X || (int)cx >= ROW_X + ROW_W)
+			continue;
+		int row = ((int)cy - ROW_Y + 10) / ROW_PITCH;
+		if (row < 0 || row > 9 || (int)cy < ROW_Y - 10)
+			continue;
+		unsigned n = page * 10 + row + 1;
+		if (save_mode) {
+			redraw = true;
+			if (slot_used(n) && !slot_confirm("이 칸에 덮어쓸까요?"))
+				continue;
+			save_slot(n);
+		} else if (slot_used(n)) {
+			load_slot(n);
+			return;
+		}
+	}
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SAVE, 0, 0, SURF_FRONT, false);
+}
+
+// Util 38: the load screen (title "continue")
+static void util_load_screen(struct param_list *params)
+{
+	slot_screen(false);
+}
+
+// ---- system menu (right click / Esc while waiting) ----
+static void wait_any_click(void)
+{
+	while (true) {
+		vm_peek();
+		vm_delay(16);
+		if (input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			return;
+		}
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			return;
+		}
+	}
+}
+
+// dialogue history: newest last, 7 entries of up to two lines per page
+static void backlog_screen(void)
+{
+	if (cur_text[0] && backlog_count < BACKLOG_MAX) {
+		// the message on screen counts too
+	}
+	unsigned per_page = 7;
+	int page = 0;
+	unsigned pages = backlog_count ? (backlog_count + per_page - 1) / per_page : 1;
+	bool redraw = true;
+	while (true) {
+		if (redraw) {
+			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
+			kz_fill(16, 16, 608, 448, SURF_FRONT, 0x704030);
+			kz_fill(20, 20, 600, 440, SURF_FRONT, 0x101010);
+			char title[64];
+			label_utf8 = true;
+			snprintf(title, sizeof(title), "대화 기록  %d / %u", page + 1, pages);
+			draw_label(SURF_FRONT, 30, 26, title, 0xffe080);
+			draw_label(SURF_FRONT, 360, 440, "클릭: 이전 · 오른쪽 클릭: 닫기", 0x909090);
+			// page 0 = the newest entries
+			for (unsigned k = 0; k < per_page; k++) {
+				int idx = (int)backlog_count - 1 - (page * per_page + k);
+				if (idx < 0)
+					break;
+				// oldest of the page at the top
+				unsigned slot = per_page - 1 - k;
+				const char *text = backlog[idx];
+				// wrap at 568 px into two lines
+				char line1[512], line2[512];
+				line1[0] = line2[0] = 0;
+				bool sjis = false;
+				const uint8_t *t = (const uint8_t*)text;
+				int w = 0;
+				char *out = line1;
+				while (*t) {
+					const uint8_t *start = t;
+					bool wide;
+					label_next(&t, sjis, &wide);
+					int cw = wide ? FONT_SIZE : FONT_SIZE / 2;
+					if (out == line1 && w + cw > 530) {
+						out = line2;
+						w = 0;
+					}
+					size_t len = t - start;
+					size_t cur = strlen(out);
+					if (cur + len < 500) {
+						memcpy(out + cur, start, len);
+						out[cur + len] = 0;
+					}
+					w += cw;
+				}
+				draw_label(SURF_FRONT, 30, 56 + slot * 52, line1, 0xffffff);
+				if (line2[0])
+					draw_label(SURF_FRONT, 30, 56 + slot * 52 + 20, line2, 0xffffff);
+			}
+			label_utf8 = false;
+			redraw = false;
+		}
+		vm_peek();
+		vm_delay(16);
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			return;
+		}
+		if (input_down(INPUT_UP) || input_down(INPUT_PAGE_UP)) {
+			input_wait_until_up(INPUT_UP);
+			if (page + 1 < (int)pages) { page++; redraw = true; }
+		} else if (input_down(INPUT_DOWN) || input_down(INPUT_PAGE_DOWN)) {
+			input_wait_until_up(INPUT_DOWN);
+			if (page > 0) { page--; redraw = true; }
+		} else if (input_down(INPUT_ACTIVATE)) {
+			unsigned cx, cy;
+			cursor_get_pos(&cx, &cy);
+			input_wait_until_up(INPUT_ACTIVATE);
+			if (cy < 240) {
+				if (page + 1 < (int)pages) { page++; redraw = true; }
+			} else if (page > 0) {
+				page--;
+				redraw = true;
+			} else {
+				return;
+			}
+		}
+	}
+}
+
+static int vol_step[3] = { 10, 10, 10 };
+
+static void apply_volumes(void)
+{
+	static const char *keys[3] = { "VOLBGM", "VOLEFFECT", "VOLVOICE" };
+	for (int i = 0; i < 3; i++) {
+		int v = vol_step[i] * 255 / 10;
+		char buf[16];
+		snprintf(buf, sizeof(buf), "%d", v);
+		config_ini_set("SOUND", keys[i], buf);
+	}
+	int v;
+	v = -5000 + 5000 * (vol_step[0] * 255 / 10) / 255;
+	audio_set_volume(AUDIO_CH_BGM, v);
+	v = -5000 + 5000 * (vol_step[1] * 255 / 10) / 255;
+	for (int c = 0; c < 3; c++)
+		audio_set_volume(AUDIO_CH_SE(c), v);
+	v = -5000 + 5000 * (vol_step[2] * 255 / 10) / 255;
+	audio_set_volume(AUDIO_CH_VOICE0, v);
+}
+
+static void settings_load(void)
+{
+	uint8_t b[3];
+	if (save_read("savedata/KZCONFIG.DAT", b, 3)) {
+		for (int i = 0; i < 3; i++)
+			vol_step[i] = min((int)b[i], 10);
+	} else {
+		static const char *keys[3] = { "VOLBGM", "VOLEFFECT", "VOLVOICE" };
+		for (int i = 0; i < 3; i++)
+			vol_step[i] = (ini_int("SOUND", keys[i], 255) * 10 + 127) / 255;
+	}
+}
+
+static void settings_screen(void)
+{
+	static const char *names[3] = { "음악 음량", "효과음 음량", "음성 음량" };
+	bool redraw = true;
+	while (true) {
+		if (redraw) {
+			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
+			kz_fill(120, 110, 400, 260, SURF_FRONT, 0x704030);
+			kz_fill(124, 114, 392, 252, SURF_FRONT, 0x181818);
+			label_utf8 = true;
+			draw_label(SURF_FRONT, 280, 124, "환경 설정", 0xffe080);
+			for (int i = 0; i < 3; i++) {
+				int y = 170 + i * 50;
+				draw_label(SURF_FRONT, 140, y + 8, names[i], 0xffffff);
+				sel_draw_button(280, y, 36, 34, false, "-", 0);
+				sel_draw_button(460, y, 36, 34, false, "+", 0);
+				char v[8];
+				snprintf(v, sizeof(v), "%d", vol_step[i]);
+				draw_label(SURF_FRONT, 380 - (int)strlen(v) * 4, y + 8, v, 0xffffff);
+			}
+			sel_draw_button(270, 325, 100, 34, false, "닫기", 0);
+			label_utf8 = false;
+			redraw = false;
+		}
+		vm_peek();
+		vm_delay(16);
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			break;
+		}
+		if (!input_down(INPUT_ACTIVATE))
+			continue;
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		input_wait_until_up(INPUT_ACTIVATE);
+		for (int i = 0; i < 3; i++) {
+			int y = 170 + i * 50;
+			if ((int)cy >= y && (int)cy < y + 34) {
+				if ((int)cx >= 280 && (int)cx < 316 && vol_step[i] > 0)
+					vol_step[i]--;
+				else if ((int)cx >= 460 && (int)cx < 496 && vol_step[i] < 10)
+					vol_step[i]++;
+				apply_volumes();
+				redraw = true;
+			}
+		}
+		if ((int)cx >= 270 && (int)cx < 370 && (int)cy >= 325 && (int)cy < 359)
+			break;
+	}
+	uint8_t b[3] = { vol_step[0], vol_step[1], vol_step[2] };
+	save_write("savedata/KZCONFIG.DAT", b, 3);
+}
+
+static void back_to_title(void)
+{
+	struct vm_resume_frame frame = { .ip = 0 };
+	snprintf(frame.mes_name, sizeof(frame.mes_name), "%s", "START.MES");
+	vm_call_stack_set_resume(&frame, 1);
+	kz_unwinding = true;
+	vm.ip.code = (uint8_t*)end_code;
+	vm.ip.ptr = 0;
+	audio_stop(AUDIO_CH_BGM);
+	for (int c = 0; c < 3; c++)
+		audio_stop(AUDIO_CH_SE(c));
+	audio_voice_stop(0);
+}
+
+static void system_menu(void)
+{
+	static const char *items[8] = { "저장", "불러오기", "대화 기록", "대화창 숨기기",
+		"환경 설정", "타이틀로", "게임 종료", "닫기" };
+	present();
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_WORK, false);
+	const int bw = 170, bh = 34, gap = 12;
+	const int x0 = (SCREEN_W - (2 * bw + gap)) / 2, y0 = 120;
+	label_utf8 = true;
+	int hover = -2, chosen = -1;
+	while (chosen < 0) {
+		int h = -1;
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		for (int i = 0; i < 8; i++) {
+			int bx = x0 + (i % 2) * (bw + gap), by = y0 + (i / 2) * (bh + gap);
+			if ((int)cx >= bx && (int)cx < bx + bw && (int)cy >= by && (int)cy < by + bh)
+				h = i;
+		}
+		if (h != hover) {
+			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
+			for (int i = 0; i < 8; i++)
+				sel_draw_button(x0 + (i % 2) * (bw + gap), y0 + (i / 2) * (bh + gap), bw, bh,
+						i == h, items[i], 0);
+			hover = h;
+		}
+		vm_peek();
+		vm_delay(16);
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			chosen = 7;
+		} else if (hover >= 0 && input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			chosen = hover;
+		}
+	}
+	label_utf8 = false;
+	switch (chosen) {
+	case 0:
+		slot_screen(true);
+		break;
+	case 1:
+		slot_screen(false);
+		break;
+	case 2:
+		backlog_screen();
+		break;
+	case 3:
+		kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_FRONT, false);
+		wait_any_click();
+		break;
+	case 4:
+		settings_screen();
+		break;
+	case 5:
+		if (slot_confirm("타이틀로 돌아갈까요?"))
+			back_to_title();
+		break;
+	case 6:
+		if (slot_confirm("게임을 끝낼까요?"))
+			sys_exit(0);
+		break;
+	}
+	if (!kz_unwinding)
+		present();
+}
+
 // ---- sound ----
 /*
  * BGM and effects come from AWF archives holding raw 44.1 kHz 16-bit PCM:
@@ -1572,14 +2117,6 @@ static struct archive *open_sound_archive(const char *name, unsigned flags)
 	return a;
 }
 
-// INI volume 0..255 -> mixer volume (-5000 .. 0)
-static int ini_volume(const char *key)
-{
-	int v = ini_int("SOUND", key, 255);
-	v = v < 0 ? 0 : (v > 255 ? 255 : v);
-	return -5000 + 5000 * v / 255;
-}
-
 static void sound_init(void)
 {
 	bgm_arc = open_sound_archive("bgm.AWF", ARCHIVE_STEREO);
@@ -1591,10 +2128,8 @@ static void sound_init(void)
 	mute_bgm = ini_int("SOUND", "MUTEBGM", 0);
 	mute_se = ini_int("SOUND", "MUTEEFFECT", 0);
 	mute_voice = ini_int("SOUND", "MUTEVOICE", 0);
-	audio_set_volume(AUDIO_CH_BGM, ini_volume("VOLBGM"));
-	for (int c = 0; c < 3; c++)
-		audio_set_volume(AUDIO_CH_SE(c), ini_volume("VOLEFFECT"));
-	audio_set_volume(AUDIO_CH_VOICE0, ini_volume("VOLVOICE"));
+	settings_load();
+	apply_volumes();
 }
 
 static struct archive_data *find_effect(const char *name)
@@ -1869,8 +2404,18 @@ static int title_hit(unsigned nr, int mx, int my)
 	return k < nr ? (int)k : -1;
 }
 
+static void slot_screen(bool save_mode);
+
 static void util_title_menu(struct param_list *params)
 {
+	static bool dbg_done;
+	const char *dbg = getenv("KZ_DBG_SCREEN");
+	if (dbg && !dbg_done) {
+		dbg_done = true;
+		slot_screen(dbg[0] == 's');
+		if (kz_unwinding)
+			return;
+	}
 	struct title_item items[6];
 	unsigned nr = 0;
 	items[nr++] = (struct title_item) { 0,     1 };   // new game
@@ -2050,6 +2595,9 @@ struct game game_kawarazaki = {
 		[0x37] = stmt_skip_dword,
 		[0xfe] = stmt_nop,
 	},
+	.flags = {
+		[FLAG_WAIT_KEYUP] = FLAG_ALWAYS_ON,
+	},
 	.util = {
 		[1] = util_msgwin_show,
 		[2] = util_msgwin_hide,
@@ -2061,7 +2609,7 @@ struct game game_kawarazaki = {
 		[34] = util_ignore,
 		[36] = util_ignore,
 		[37] = util_title_menu,
-		[38] = util_ignore,
+		[38] = util_load_screen,
 		[45] = util_random,
 		[46] = util_click_wait,
 		[47] = util_ignore,
