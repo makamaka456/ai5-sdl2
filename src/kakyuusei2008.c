@@ -93,11 +93,28 @@ static void kakyuusei2008_sys10(struct param_list *params)
 	nonomura_sys10_fn(params);
 }
 
+/*
+ * Voice archives (AI5WIN.exe 0x409161): names starting with 'm' come from
+ * tina1.arc when INI [Voice] TINA is not 0 (the default 1), else from
+ * tina2.arc; the others from voice.arc (the INI's archive).
+ */
+bool asset_set_voice2_archive(const char *name);
+static void k8_voice_archives(void)
+{
+	const char *t = config_ini_get("Voice", "TINA");
+	asset_set_voice2_archive(!t || atoi(t) ? "ELFIMAGE/tina1.arc" : "ELFIMAGE/tina2.arc");
+}
+
 static void kakyuusei2008_update(void)
 {
+	k8_voice_archives();
 	// the girls' memory scenes (SCENE_*.MES, started from the title without
 	// a loaded game) print the hero's name from an empty field otherwise
 	k8_default_name(!strncasecmp(mem_mes_name(), "SCENE_", 6));
+	// test: K8_DEBUG_VOICE=1 turns the voices on (a direct start skips the
+	// script that sets System.flags & 0x100)
+	if (getenv("K8_DEBUG_VOICE"))
+		mem_set_sysvar16(mes_sysvar16_flags, mem_get_sysvar16(mes_sysvar16_flags) | 0x100);
 	nonomura_update_fn();
 	k8_effects_update();
 	k8_mesw_update();
@@ -177,6 +194,8 @@ static void kakyuusei2008_mem_restore(void)
 	mem_set_sysvar32(mes_sysvar32_eve_offset, 0x4c0000);
 	mem_set_sysvar32(mes_sysvar32_a6_offset, 0x4e0000);
 	mem_set_sysvar32(mes_sysvar32_map_data, offsetof(struct memory, map_data));
+	// test: K8_DEBUG_VOICE=1 turns the voices on (a direct start skips the
+	// script that sets System.flags & 0x100)
 	// test: K8_DEBUG_VAR16="12:9000,7:301" sets var16 values (12 = money / 100)
 	for (const char *e = getenv("K8_DEBUG_VAR16"); e && *e; ) {
 		unsigned i = strtoul(e, (char**)&e, 10), v = 0;
@@ -196,6 +215,7 @@ static void kakyuusei2008_init(void)
 	// sound effects have their own archive (se.arc), unlike Nonomura Byouin
 	asset_effect_is_bgm = false;
 	nonomura_init_fn();
+	k8_voice_archives();
 }
 
 /*

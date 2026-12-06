@@ -69,6 +69,7 @@ void nonomura_settings_screen(void);
 void k8_config_screen(void);
 void nonomura_options_commit(void);
 unsigned nonomura_voice_serial(void);
+bool nonomura_voice_play_pending(void);
 unsigned nonomura_backlog_last_chars(void);
 unsigned nonomura_backlog_count(void);
 char *nonomura_backlog_entry_utf8(unsigned i);
@@ -88,7 +89,6 @@ static struct {
 	SDL_Surface *frame, *parts, *face;
 	bool window, days, tm, low;
 	bool hidden; // right click: hidden until the next click
-	unsigned voice_serial; // voices started when the message began
 	bool dirty;
 	uint16_t last_date, last_time, last_money, last_wd;
 } mw;
@@ -541,8 +541,14 @@ static void wait_message(void)
 	speed = speed < 0 ? 0 : speed > 10 ? 10 : speed;
 	unsigned delay = 500 + (unsigned)(25.5 * (10 - speed) * (nonomura_backlog_last_chars() / 2));
 	const char *voice_on = config_ini_get("Voice", "IsVoice");
-	bool has_voice = nonomura_voice_serial() != mw.voice_serial && (!voice_on || atoi(voice_on) == 1);
+	// the voice queued by the script starts when the wait begins (0x434b66)
+	unsigned serial0 = nonomura_voice_serial();
+	nonomura_voice_play_pending();
+	bool has_voice = nonomura_voice_serial() != serial0 && (!voice_on || atoi(voice_on) == 1);
 	unsigned t0 = SDL_GetTicks();
+	if (getenv("K8_DEBUG_MES"))
+		NOTICE("auto: voice %d (IsVoice %s) chars %u delay %u", has_voice,
+				voice_on ? voice_on : "-", (unsigned)nonomura_backlog_last_chars(), delay);
 	while (true) {
 		if (input_down(INPUT_CTRL)) {
 			vm_peek();
@@ -592,7 +598,8 @@ static void wait_message(void)
 				mw.dirty = true;
 			}
 		}
-		const char *autos = config_ini_get("Msg", "IsAutoMes");
+		// test: K8_DEBUG_AUTO=1 forces the auto mode (the scripts switch it off at start)
+		const char *autos = getenv("K8_DEBUG_AUTO") ? "1" : config_ini_get("Msg", "IsAutoMes");
 		if (autos && atoi(autos) == 1 && !mw.hidden) {
 			if (has_voice) {
 				if (!audio_is_playing(AUDIO_CH_VOICE0))
@@ -604,6 +611,8 @@ static void wait_message(void)
 		vm_peek();
 		vm_delay(16);
 	}
+	if (getenv("K8_DEBUG_MES"))
+		NOTICE("auto: waited %u ms (planned %u)", SDL_GetTicks() - t0, delay);
 	mem_set_var16(18, 0);
 }
 
@@ -620,7 +629,6 @@ static void new_page(void)
 	int y1 = mem_get_sysvar16(mes_sysvar16_text_end_y);
 	mem_set_sysvar16(mes_sysvar16_text_cursor_x, x0);
 	mem_set_sysvar16(mes_sysvar16_text_cursor_y, y0);
-	mw.voice_serial = nonomura_voice_serial();
 	mem_set_sysvar16(mes_sysvar16_dst_surface, TEXT_SURFACE);
 	nonomura_alpha_clear(TEXT_SURFACE, x0 - 16, y0 - 16, x1 - x0 + 32, y1 - y0 + 32);
 	mw.dirty = true;

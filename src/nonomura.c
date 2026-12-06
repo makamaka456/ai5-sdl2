@@ -1379,8 +1379,28 @@ static void voice_play(const char *name)
 	}
 }
 
+/*
+ * For the games built on this file whose messages start the queued voice
+ * themselves (Kakyuusei 2008, AI5WIN.exe 0x434b66: System.function[7](3) when
+ * the message wait begins): plays the voice queued by function[7](2) and tells
+ * whether there was one.
+ */
+bool nonomura_voice_play_pending(void)
+{
+	if (!(mem_get_sysvar16(mes_sysvar16_flags) & 0x100) || !voice_pending)
+		return false;
+	audio_voice_stop(0);
+	voice_play(voice_queued);
+	voice_pending = false;
+	return true;
+}
+
 static void nonomura_voice(struct param_list *params)
 {
+	if (debug_on("NN_DEBUG_VOICE"))
+		NOTICE("voice mode %u '%s' flags %x", (unsigned)vm_expr_param(params, 0),
+				params->nr_params > 1 && params->params[1].type == MES_PARAM_STRING ? params->params[1].str : "",
+				mem_get_sysvar16(mes_sysvar16_flags));
 	if (!(mem_get_sysvar16(mes_sysvar16_flags) & 0x100))
 		return;
 	switch (vm_expr_param(params, 0)) {
