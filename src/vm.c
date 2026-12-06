@@ -175,9 +175,11 @@ static char *mes_redirect(char *name)
 
 void vm_load_mes(char *name)
 {
-	if (!game_is_nonomura_vm())
+	// scripts with an address table at the start (Nonomura format, Kawarazaki-ke)
+	bool with_table = game_is_nonomura_vm() || ai5_target_game == GAME_KAWARAZAKIKE;
+	if (!with_table)
 		name = mes_redirect(name);
-	if (game_is_nonomura_vm()) {
+	if (with_table) {
 		vm_load_mes_with_table(name);
 		return;
 	}

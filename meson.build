@@ -53,6 +53,7 @@ sources = [
   'src/input.c',
   'src/hanahebi.c',
   'src/nonomura.c',
+  'src/kawarazaki.c',
   'src/kakyuusei2008.c',
   'src/kakyuusei2008_title.c',
   'src/kakyuusei2008_mesw.c',

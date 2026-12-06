@@ -2,6 +2,8 @@
 
 > **새 방(세션)이면 먼저 `docs/handoff-hanahebi-ko.md`(인계·노하우·앞으로 할 일)를 읽는다.** 쉐이더(.slangp) 작업은 `docs/handoff-shader-ko.md`.  노노무라 포팅은 `docs/handoff-nonomura-ko.md`(2026-12-01 현재 N1~N5-1 끝, 맨 아래 "현재 상태 요약" 먼저). 작업 공간 준비·원본 비교 시험·릴리즈는 스킬 `elf-setup`·`hanahebi-verify`·`launcher-release`(`.claude/skills/`), 시험 스크립트는 `tools/test/`.
 
+> **하원기가 일족(河原崎家の一族, 2003) 포팅은 `docs/handoff-kawarazaki-ko.md`를 먼저 읽는다**(2026-12-06 1~5단계 끝: 분석·한글패치·EXE 분석·엔진 모듈·제목 화면, 다음은 6단계 그림·대사창·선택지).
+
 > **하급생(2008) 포팅은 `docs/handoff-kakyuusei2008-ko.md`를 먼저 읽는다**(2026-12-06 P1~P7·음성·일본어 그림까지 끝, 남은 것 6번 엔딩 도달 → P8 릴리즈 → 사용자 폰 확인. 맨 아래 "현재 상태 (2026-12-06)" 먼저).
 
 ## 목표

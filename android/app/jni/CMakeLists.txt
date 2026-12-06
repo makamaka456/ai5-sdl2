@@ -111,6 +111,7 @@ add_library(main SHARED
 	${ENGINE}/gfx.c
 	${ENGINE}/hanahebi.c
 	${ENGINE}/nonomura.c
+	${ENGINE}/kawarazaki.c
 	${ENGINE}/kakyuusei2008.c
 	${ENGINE}/kakyuusei2008_title.c
 	${ENGINE}/kakyuusei2008_mesw.c

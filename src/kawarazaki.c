@@ -1,0 +1,1107 @@
+/* Copyright (C) 2026 ai5-sdl2 Korean port contributors
+ *
+ * This program is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; either version 2 of the License, or
+ * (at your option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program; if not, see <http://gnu.org/licenses/>.
+ */
+
+/*
+ * 河原崎家の一族 (Kawarazaki-ke no Ichizoku, elf 2003, AI.exe).
+ *
+ * "AIWIN" script format (same family as Shuusaku): AIW statements with the
+ * differences found in AI.exe (docs/handoff-kawarazaki-ko.md):
+ *   - scripts start with an address table (u32 count + count * u32)
+ *   - parameter / expression lists end with 0xfe or 0xff
+ *   - text is NUL terminated, system variables are 32-bit
+ *   - 24-bit graphics (gcc.ARC), 13 surfaces larger than the 640x480 screen
+ *
+ * Step 5 of the port plan: boot, run the scripts, title screen. Everything
+ * is written so that the later steps (message window, selection, sound,
+ * save/load, extras) can be added without changing the memory layout.
+ */
+
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "nulib.h"
+#include "nulib/little_endian.h"
+#include "ai5/arc.h"
+#include "ai5/cg.h"
+#include "ai5/mes.h"
+
+#include "ai5.h"
+#include "asset.h"
+#include "audio.h"
+#include "cursor.h"
+#include "encoding.h"
+#include "game.h"
+#include "gfx.h"
+#include "gfx_private.h"
+#include "input.h"
+#include "memory.h"
+#include "savedata.h"
+#include "sys.h"
+#include "texthook.h"
+#include "vm.h"
+#include "vm_private.h"
+
+/*
+ * Memory layout. The first VAR32+VAR16+VAR4 part is exactly what the original
+ * writes to FLAG%04u (0x10f0 = 4336 bytes), so original saves can be read.
+ */
+#define MES_NAME_SIZE 32
+#define NR_VAR32      26
+#define NR_VAR16      600
+#define VAR4_SIZE     3000   // two 4-bit flags per byte
+#define VAR32_OFF     MES_NAME_SIZE
+#define VAR16_OFF     (VAR32_OFF + NR_VAR32 * 4)
+#define VAR4_OFF      (VAR16_OFF + NR_VAR16 * 2)
+#define SAVE_SIZE     (VAR4_OFF + VAR4_SIZE)
+#define NR_SYSVAR     300
+#define SYSVAR_OFF    SAVE_SIZE   // 32-bit system variables, not saved
+#define MEM16_SIZE    (SYSVAR_OFF + NR_SYSVAR * 4)
+_Static_assert(SAVE_SIZE == 0x10f0);
+_Static_assert(MEM16_SIZE <= MEMORY_MEM16_MAX_SIZE);
+
+// system variables (indices used by the scripts)
+enum {
+	SV_TEXT_X = 0,      // text cursor (x, y)
+	SV_TEXT_Y = 1,
+	SV_AREA_X1 = 2,     // text area (x1, y1, x2, y2)
+	SV_AREA_Y1 = 3,
+	SV_AREA_X2 = 4,
+	SV_AREA_Y2 = 5,
+	SV_CG_X = 8,        // last loaded picture (x, y, w, h)
+	SV_CG_Y = 9,
+	SV_CG_W = 10,
+	SV_CG_H = 11,
+	SV_DST_SURFACE = 12,
+	SV_BGM_NO = 56,
+};
+
+// surfaces: 0..12 follow AI.exe, 13.. are ours
+#define NR_SURFACES 13
+#define SURF_SCREEN 0
+#define SURF_MSGWIN 6
+#define SURF_TITLE  7
+#define SURF_BACKUP 13   // what is under the message window
+#define SURF_WORK   14
+#define NR_ALL_SURFACES 15
+
+#define SCREEN_W 640
+#define SCREEN_H 480
+
+// message window (Util 1/2)
+#define MSGWIN_Y 376
+#define MSGWIN_H 104
+
+#define FONT_SIZE  16
+#define LINE_SPACE 18
+
+static inline uint32_t sv(unsigned i)
+{
+	return le_get32(memory_raw + SYSVAR_OFF, i * 4);
+}
+
+static inline void sv_set(unsigned i, uint32_t v)
+{
+	le_put32(memory_raw + SYSVAR_OFF, i * 4, v);
+}
+
+static uint32_t sv_clamp_index(unsigned i)
+{
+	if (unlikely(i >= NR_SYSVAR))
+		VM_ERROR("Invalid system variable index: %u", i);
+	return i;
+}
+
+static void kz_mem_init(void)
+{
+	memory_ptr.mes_name = memory_raw;
+	memory_ptr.var32 = memory_raw + VAR32_OFF;
+	memory_ptr.var16 = memory_raw + VAR16_OFF;
+	memory_ptr.var4 = memory_raw + VAR4_OFF;
+	// we do not use the shared 16-bit system variable accessors
+	memory_ptr.system_var16 = memory_raw + SYSVAR_OFF;
+	memory_ptr.system_var16_ptr = memory_raw + SYSVAR_OFF;
+	memory_ptr.system_var32 = memory_raw + SYSVAR_OFF;
+}
+
+/*
+ * Alpha planes. AI.exe's surfaces carry the mask of the GCC pictures; ours are
+ * RGB24, so the mask is kept next to each surface.
+ */
+static uint8_t *alpha_plane[NR_ALL_SURFACES];
+
+static SDL_Surface *surf(unsigned i)
+{
+	return gfx_get_surface(i);
+}
+
+static void alpha_init(void)
+{
+	for (unsigned i = 0; i < NR_ALL_SURFACES; i++) {
+		SDL_Surface *s = surf(i);
+		if (!s)
+			continue;
+		alpha_plane[i] = xmalloc(s->w * s->h);
+		memset(alpha_plane[i], 255, s->w * s->h);
+	}
+}
+
+static inline uint8_t *px(SDL_Surface *s, int x, int y)
+{
+	return (uint8_t*)s->pixels + y * s->pitch + x * 3;
+}
+
+static bool clip_rect(SDL_Surface *src, int *sx, int *sy, int *w, int *h,
+		SDL_Surface *dst, int *dx, int *dy)
+{
+	if (*sx < 0) { *w += *sx; *dx -= *sx; *sx = 0; }
+	if (*sy < 0) { *h += *sy; *dy -= *sy; *sy = 0; }
+	if (*dx < 0) { *w += *dx; *sx -= *dx; *dx = 0; }
+	if (*dy < 0) { *h += *dy; *sy -= *dy; *dy = 0; }
+	if (*sx + *w > src->w) *w = src->w - *sx;
+	if (*sy + *h > src->h) *h = src->h - *sy;
+	if (*dx + *w > dst->w) *w = dst->w - *dx;
+	if (*dy + *h > dst->h) *h = dst->h - *dy;
+	return *w > 0 && *h > 0;
+}
+
+/*
+ * Copy a rectangle. With `masked`, the source mask is applied (soft alpha),
+ * otherwise pixels and mask are copied as they are.
+ */
+static void kz_copy_ex(int sx, int sy, int w, int h, unsigned si, int dx, int dy,
+		unsigned di, bool masked, unsigned gain)
+{
+	SDL_Surface *src = surf(si), *dst = surf(di);
+	if (!src || !dst)
+		VM_ERROR("Invalid surface: %u -> %u", si, di);
+	if (!clip_rect(src, &sx, &sy, &w, &h, dst, &dx, &dy))
+		return;
+	uint8_t *sa = alpha_plane[si], *da = alpha_plane[di];
+	// overlapping copy inside one surface: go bottom up when needed
+	bool rev = (si == di && dy > sy);
+	for (int r = 0; r < h; r++) {
+		int row = rev ? h - 1 - r : r;
+		uint8_t *sp = px(src, sx, sy + row);
+		uint8_t *dp = px(dst, dx, dy + row);
+		uint8_t *sap = sa + (sy + row) * src->w + sx;
+		uint8_t *dap = da + (dy + row) * dst->w + dx;
+		if (!masked) {
+			memmove(dp, sp, w * 3);
+			memmove(dap, sap, w);
+			continue;
+		}
+		for (int c = 0; c < w; c++, sp += 3, dp += 3) {
+			unsigned a = sap[c];
+			if (gain != 255)
+				a = a * gain / 255;
+			if (a == 0)
+				continue;
+			if (a == 255) {
+				dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2];
+				dap[c] = 255;
+			} else {
+				dp[0] += ((int)sp[0] - dp[0]) * (int)a / 255;
+				dp[1] += ((int)sp[1] - dp[1]) * (int)a / 255;
+				dp[2] += ((int)sp[2] - dp[2]) * (int)a / 255;
+				unsigned na = dap[c] + (255 - dap[c]) * a / 255;
+				dap[c] = na;
+			}
+		}
+	}
+	gfx_dirty(di, dx, dy, w, h);
+}
+
+static void kz_copy(int sx, int sy, int w, int h, unsigned si, int dx, int dy,
+		unsigned di, bool masked)
+{
+	kz_copy_ex(sx, sy, w, h, si, dx, dy, di, masked, 255);
+}
+
+static void kz_fill(int x, int y, int w, int h, unsigned i, uint32_t color)
+{
+	SDL_Surface *s = surf(i);
+	if (!s)
+		VM_ERROR("Invalid surface: %u", i);
+	int sx = x, sy = y, dx = x, dy = y;
+	if (!clip_rect(s, &sx, &sy, &w, &h, s, &dx, &dy))
+		return;
+	x = dx; y = dy;
+	uint8_t r = (color >> 16) & 0xff, g = (color >> 8) & 0xff, b = color & 0xff;
+	for (int row = 0; row < h; row++) {
+		uint8_t *p = px(s, x, y + row);
+		for (int c = 0; c < w; c++, p += 3) {
+			p[0] = r; p[1] = g; p[2] = b;
+		}
+		memset(alpha_plane[i] + (y + row) * s->w + x, 255, w);
+	}
+	gfx_dirty(i, x, y, w, h);
+}
+
+/*
+ * Draw a decoded CG into a surface (pixels replaced, mask kept in the plane).
+ */
+static void kz_draw_cg(unsigned i, struct cg *cg)
+{
+	SDL_Surface *s = surf(i);
+	if (!s)
+		VM_ERROR("Invalid surface: %u", i);
+	int cx = cg->metrics.x, cy = cg->metrics.y;
+	int w = cg->metrics.w, h = cg->metrics.h;
+	for (int row = 0; row < h; row++) {
+		int y = cy + row;
+		if (y < 0 || y >= (int)s->h)
+			continue;
+		const uint8_t *sp = cg->pixels + (size_t)row * w * 4;
+		for (int c = 0; c < w; c++, sp += 4) {
+			int x = cx + c;
+			if (x < 0 || x >= (int)s->w)
+				continue;
+			uint8_t *dp = px(s, x, y);
+			dp[0] = sp[0]; dp[1] = sp[1]; dp[2] = sp[2];
+			alpha_plane[i][y * s->w + x] = sp[3];
+		}
+	}
+	gfx_dirty(i, cx, cy, w, h);
+}
+
+// "name.bmp" in the scripts is "name.gcc" in gcc.ARC
+static void load_cg_surface(const char *script_name, unsigned i)
+{
+	char name[64];
+	snprintf(name, sizeof(name), "%s", script_name);
+	char *dot = strrchr(name, '.');
+	if (dot && !strcasecmp(dot, ".bmp"))
+		strcpy(dot, ".gcc");
+	struct cg *cg = asset_cg_load(name);
+	if (!cg) {
+		WARNING("Failed to load CG \"%s\"", name);
+		return;
+	}
+	kz_draw_cg(i, cg);
+	// the script copies the picture with these (x, y, w, h)
+	sv_set(SV_CG_X, cg->metrics.x);
+	sv_set(SV_CG_Y, cg->metrics.y);
+	sv_set(SV_CG_W, cg->metrics.w);
+	sv_set(SV_CG_H, cg->metrics.h);
+	cg_free(cg);
+}
+
+/*
+ * Script reading. vm.c keeps its readers private, so we read from vm.ip.
+ */
+static inline uint8_t rd8(void)
+{
+	return vm.ip.code[vm.ip.ptr++];
+}
+
+static inline uint8_t peek8(void)
+{
+	return vm.ip.code[vm.ip.ptr];
+}
+
+static inline uint16_t rd16(void)
+{
+	uint16_t v = le_get16(vm.ip.code, vm.ip.ptr);
+	vm.ip.ptr += 2;
+	return v;
+}
+
+static inline uint32_t rd32(void)
+{
+	uint32_t v = le_get32(vm.ip.code, vm.ip.ptr);
+	vm.ip.ptr += 4;
+	return v;
+}
+
+static inline void push(uint32_t v)
+{
+	vm.stack[vm.stack_ptr++] = v;
+	if (unlikely(vm.stack_ptr >= VM_STACK_SIZE))
+		VM_ERROR("Stack overflow");
+}
+
+static inline uint32_t pop(void)
+{
+	if (unlikely(!vm.stack_ptr))
+		VM_ERROR("Tried to pop from empty stack");
+	return vm.stack[--vm.stack_ptr];
+}
+
+// 0xfe and 0xff both end a list
+static inline bool list_end(uint8_t b)
+{
+	return (b & 0xfe) == 0xfe;
+}
+
+static void kz_read_params(struct param_list *params)
+{
+	unsigned i = 0;
+	while (!list_end(peek8())) {
+		if (unlikely(i >= MAX_PARAMS))
+			VM_ERROR("Too many parameters");
+		if (peek8() == 0xf5) {
+			rd8();
+			params->params[i].type = MES_PARAM_STRING;
+			unsigned n = 0;
+			uint8_t c;
+			while ((c = rd8()) != 0xff) {
+				if (unlikely(n >= STRING_PARAM_SIZE - 1))
+					VM_ERROR("String parameter overflowed buffer");
+				params->params[i].str[n++] = c;
+			}
+			params->params[i].str[n] = '\0';
+		} else {
+			params->params[i].type = MES_PARAM_EXPRESSION;
+			params->params[i].val = game->vm.eval();
+		}
+		i++;
+	}
+	rd8(); // terminator
+	params->nr_params = i;
+}
+
+#define PARAMS(name) \
+	struct param_list name = {0}; \
+	game->vm.read_params(&name);
+
+static uint32_t param(struct param_list *p, unsigned i, uint32_t def)
+{
+	if (i >= p->nr_params || p->params[i].type != MES_PARAM_EXPRESSION)
+		return def;
+	return p->params[i].val;
+}
+
+// ---- expressions ----
+
+static void expr_sysvar_const(void)
+{
+	push(sv(sv_clamp_index(rd16())));
+}
+
+static void expr_sysvar_expr(void)
+{
+	push(sv(sv_clamp_index(pop())));
+}
+
+static void set_result(uint32_t v)
+{
+	mem_set_var32(18, v);
+}
+
+// ---- statements ----
+
+static void stmt_set_flags_const(void)
+{
+	uint32_t i = rd16();
+	do {
+		if (unlikely(i >= VAR4_SIZE * 2))
+			VM_ERROR("Invalid flag index: %u", i);
+		mem_set_var4_packed(i++, min(game->vm.eval(), 0xf));
+	} while (!list_end(peek8()));
+	rd8();
+}
+
+static void stmt_set_flags_expr(void)
+{
+	uint32_t i = game->vm.eval();
+	do {
+		if (unlikely(i >= VAR4_SIZE * 2))
+			VM_ERROR("Invalid flag index: %u", i);
+		mem_set_var4_packed(i++, min(game->vm.eval(), 0xf));
+	} while (!list_end(peek8()));
+	rd8();
+}
+
+static void stmt_set_var32(void)
+{
+	uint8_t i = rd8();
+	if (unlikely(i >= NR_VAR32))
+		VM_ERROR("Invalid var32 index: %u", i);
+	mem_set_var32(i, game->vm.eval());
+}
+
+static void stmt_set_var16_const(void)
+{
+	uint32_t i = rd16();
+	do {
+		if (unlikely(i >= NR_VAR16))
+			VM_ERROR("Invalid var16 index: %u", i);
+		mem_set_var16(i++, min(game->vm.eval(), 0xffff));
+	} while (!list_end(peek8()));
+	rd8();
+}
+
+static void stmt_set_var16_expr(void)
+{
+	uint32_t i = game->vm.eval();
+	do {
+		if (unlikely(i >= NR_VAR16))
+			VM_ERROR("Invalid var16 index: %u", i);
+		mem_set_var16(i++, min(game->vm.eval(), 0xffff));
+	} while (!list_end(peek8()));
+	rd8();
+}
+
+static void stmt_set_sysvar_const(void)
+{
+	uint32_t i = rd16();
+	do {
+		sv_set(sv_clamp_index(i++), game->vm.eval());
+	} while (!list_end(peek8()));
+	rd8();
+}
+
+static void stmt_set_sysvar_expr(void)
+{
+	uint32_t i = game->vm.eval();
+	do {
+		sv_set(sv_clamp_index(i++), game->vm.eval());
+	} while (!list_end(peek8()));
+	rd8();
+}
+
+static void stmt_jmp(void)
+{
+	vm.ip.ptr = rd32();
+}
+
+static void stmt_jz(void)
+{
+	uint32_t val = game->vm.eval();
+	uint32_t ptr = rd32();
+	if (val != 1)
+		vm.ip.ptr = ptr;
+}
+
+static void stmt_defproc(void)
+{
+	uint32_t i = game->vm.eval();
+	if (unlikely(i >= VM_MAX_PROCEDURES))
+		VM_ERROR("Invalid procedure number: %u", i);
+	vm.procedures[i] = vm.ip;
+	vm.procedures[i].ptr += 4;
+	vm.ip.ptr = rd32();
+}
+
+static void stmt_call(void)
+{
+	PARAMS(params);
+	vm_call_procedure(param(&params, 0, 0));
+}
+
+static void stmt_util(void)
+{
+	PARAMS(params);
+	if (unlikely(params.nr_params < 1))
+		VM_ERROR("Util without parameters");
+	uint32_t no = vm_expr_param(&params, 0);
+	if (unlikely(no >= GAME_MAX_UTIL))
+		VM_ERROR("Invalid Util number: %u", no);
+	if (unlikely(!game->util[no])) {
+		// log each missing number once and carry on (steps 6-9 fill them in)
+		static bool warned[GAME_MAX_UTIL];
+		if (!warned[no]) {
+			warned[no] = true;
+			WARNING("Util.function[%u] not implemented", no);
+		}
+		return;
+	}
+	game->util[no](&params);
+}
+
+static void stmt_mesjmp(void)
+{
+	PARAMS(params);
+	vm_mesjmp_aiw(vm_string_param(&params, 0));
+}
+
+/*
+ * call("name.mes"[, address]): without an address the caller is reloaded
+ * afterwards; with one (DEFINE.MES at 0x30000) the file is loaded into memory
+ * at that address and stays there, so the procedures it defines keep working.
+ * Jump targets are relative to the start of the file, so the code pointer of
+ * such a file points at its load address.
+ */
+static void load_mes_at(const char *name, uint32_t addr)
+{
+	struct archive_data *file = asset_mes_load(name);
+	if (!file)
+		VM_ERROR("Failed to load MES file \"%s\"", name);
+	uint32_t table = file->size >= 4 ? 4 + le_get32(file->data, 0) * 4 : 0;
+	if (table > file->size || addr + file->size - table > MEMORY_FILE_DATA_SIZE)
+		VM_ERROR("Invalid MES file \"%s\"", name);
+	memcpy(memory.file_data + addr, file->data + table, file->size - table);
+	archive_data_release(file);
+}
+
+static void stmt_mescall(void)
+{
+	PARAMS(params);
+	char name[STRING_PARAM_SIZE];
+	snprintf(name, sizeof(name), "%s", vm_string_param(&params, 0));
+
+	if (params.nr_params > 1) {
+		struct vm_pointer saved = vm.ip;
+		uint32_t addr = param(&params, 1, 0);
+		load_mes_at(name, addr);
+		vm.ip.code = memory.file_data + addr;
+		vm.ip.ptr = 0;
+		game->vm.exec();
+		vm.ip = saved;
+		return;
+	}
+
+	struct vm_mes_call *frame = &vm.mes_call_stack[vm.mes_call_stack_ptr++];
+	frame->ip = vm.ip;
+	memcpy(frame->mes_name, mem_mes_name(), 31);
+	frame->mes_name[31] = '\0';
+
+	vm.ip.ptr = 0;
+	vm.ip.code = memory.file_data;
+	vm_load_mes(name);
+	game->vm.exec();
+
+	frame = &vm.mes_call_stack[--vm.mes_call_stack_ptr];
+	vm.ip.code = frame->ip.code;
+	vm.ip.ptr = frame->ip.ptr;
+	vm_load_mes(frame->mes_name);
+	frame->ip.ptr = 0;
+	frame->ip.code = NULL;
+	frame->mes_name[0] = '\0';
+}
+
+// ---- text and message window ----
+
+static bool msgwin_visible = false;
+
+static void msgwin_draw_frame(void)
+{
+	kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_MSGWIN, 0, MSGWIN_Y, SURF_SCREEN, true);
+}
+
+static void msgwin_show(void)
+{
+	if (msgwin_visible)
+		return;
+	kz_copy(0, MSGWIN_Y, SCREEN_W, MSGWIN_H, SURF_SCREEN, 0, 0, SURF_BACKUP, false);
+	msgwin_draw_frame();
+	msgwin_visible = true;
+}
+
+static void msgwin_hide(void)
+{
+	if (!msgwin_visible)
+		return;
+	kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_BACKUP, 0, MSGWIN_Y, SURF_SCREEN, false);
+	msgwin_visible = false;
+}
+
+static void msgwin_clear_text(void)
+{
+	if (msgwin_visible) {
+		kz_copy(0, 0, SCREEN_W, MSGWIN_H, SURF_BACKUP, 0, MSGWIN_Y, SURF_SCREEN, false);
+		msgwin_draw_frame();
+	}
+	sv_set(SV_TEXT_X, sv(SV_AREA_X1));
+	sv_set(SV_TEXT_Y, sv(SV_AREA_Y1));
+}
+
+static uint32_t text_fg = 0xffffff, text_bg = 0;
+
+static void draw_text(const char *_text)
+{
+	texthook_push(_text);
+	const uint8_t *text = (const uint8_t*)_text;
+
+	bool sjis = ai5_text_looks_sjis((const char*)text);
+	if (sjis) {
+		const char *ko = ai5_text_translate_sjis((const char*)text);
+		if (ko) {
+			text = (const uint8_t*)ko;
+			sjis = false;
+		}
+	}
+
+	gfx_text_set_colors(text_bg, text_fg);
+	gfx_text_set_size(FONT_SIZE, 1);
+
+	int x1 = sv(SV_AREA_X1), x2 = sv(SV_AREA_X2);
+	int x = sv(SV_TEXT_X), y = sv(SV_TEXT_Y);
+	while (*text) {
+		int ch;
+		bool zen = ai5_char_is_2byte_enc(*text, sjis);
+		text = (const uint8_t*)ai5_char_to_unicode_enc((const char*)text, &ch, sjis);
+		int w = zen ? FONT_SIZE : FONT_SIZE / 2;
+		if (x + w > x2) {
+			x = x1;
+			y += LINE_SPACE;
+		}
+		gfx_text_draw_glyph(x, y, SURF_SCREEN, ch);
+		x += w;
+	}
+	sv_set(SV_TEXT_X, x);
+	sv_set(SV_TEXT_Y, y);
+}
+
+// NUL terminated text at the current position
+static void read_and_draw_text(void)
+{
+	char str[VM_TXT_BUF_SIZE];
+	unsigned n = 0;
+	uint8_t c;
+	while ((c = rd8()) != 0) {
+		if (unlikely(n >= sizeof(str) - 1))
+			VM_ERROR("Text too long");
+		str[n++] = c;
+	}
+	str[n] = '\0';
+	draw_text(str);
+}
+
+static void stmt_txt(void)
+{
+	read_and_draw_text();
+}
+
+// text without the 0x00 prefix: the first byte is part of the text
+static void unprefixed_text(void)
+{
+	uint8_t op = peek8();
+	if (op < 0x40)
+		VM_ERROR("Statement 0x%02x not implemented (at %08x)", op, vm.ip.ptr);
+	read_and_draw_text();
+}
+
+static void stmt_set_text_color(void)
+{
+	PARAMS(params);
+	text_fg = param(&params, 0, 0xffffff);
+	text_bg = param(&params, 1, 0);
+}
+
+static void stmt_text_clear(void)
+{
+	PARAMS(params);
+	msgwin_clear_text();
+}
+
+static void wait_click(void)
+{
+	while (true) {
+		if (input_down(INPUT_CTRL)) {
+			vm_peek();
+			vm_delay(config.msg_skip_delay);
+			return;
+		}
+		if (input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			return;
+		}
+		vm_peek();
+		vm_delay(16);
+	}
+}
+
+// commit_message(n): the text is complete, wait for a click and clear it
+static void stmt_commit_message(void)
+{
+	PARAMS(params);
+	texthook_commit();
+	wait_click();
+	audio_voice_stop(0);
+	msgwin_clear_text();
+}
+
+static void stmt_wait(void)
+{
+	PARAMS(params);
+	if (params.nr_params == 0) {
+		wait_click();
+		return;
+	}
+	vm_timer_t timer = vm_timer_create();
+	vm_timer_t target = timer + param(&params, 0, 0) * 20;
+	while (timer < target && !input_down(INPUT_CTRL)) {
+		vm_peek();
+		vm_timer_tick(&timer, min(target - timer, 16));
+	}
+}
+
+// ---- graphics statements (coordinates are pixels, ends are inclusive) ----
+
+static void stmt_load_image(void)
+{
+	PARAMS(params);
+	load_cg_surface(vm_string_param(&params, 0), sv(SV_DST_SURFACE));
+}
+
+static void stmt_surface_copy(void)
+{
+	PARAMS(params);
+	int sx = param(&params, 0, 0), sy = param(&params, 1, 0);
+	int w = (int)param(&params, 2, 0) - sx + 1, h = (int)param(&params, 3, 0) - sy + 1;
+	kz_copy(sx, sy, w, h, param(&params, 4, 0), param(&params, 5, 0), param(&params, 6, 0),
+			param(&params, 7, 0), false);
+}
+
+static void stmt_surface_copy_masked(void)
+{
+	PARAMS(params);
+	int sx = param(&params, 0, 0), sy = param(&params, 1, 0);
+	int w = (int)param(&params, 2, 0) - sx + 1, h = (int)param(&params, 3, 0) - sy + 1;
+	kz_copy(sx, sy, w, h, param(&params, 4, 0), param(&params, 5, 0), param(&params, 6, 0),
+			param(&params, 7, 0), true);
+}
+
+static void stmt_surface_fill(void)
+{
+	PARAMS(params);
+	int x = param(&params, 0, 0), y = param(&params, 1, 0);
+	int w = (int)param(&params, 2, 0) - x + 1, h = (int)param(&params, 3, 0) - y + 1;
+	kz_fill(x, y, w, h, sv(SV_DST_SURFACE), 0);
+}
+
+// statements whose parameters we read and ignore for now
+static void stmt_ignore_params(void)
+{
+	PARAMS(params);
+}
+
+static void stmt_skip_dword(void)
+{
+	rd32();
+}
+
+static void stmt_nop(void)
+{
+}
+
+/*
+ * menuexec no, mode: choices. Each case body of defmenu draws the label of a
+ * choice (it sets var32[16] and prints text); the selected number (1-based)
+ * goes to var32[18]. Step 5 placeholder: pick the first visible choice.
+ * The real selection window (SpriteSel) is step 6.
+ */
+static void stmt_menuexec(void)
+{
+	PARAMS(params);
+	unsigned no = param(&params, 0, 0);
+	if (no >= AIW_MAX_MENUS)
+		VM_ERROR("Invalid menu index: %u", no);
+	static bool warned;
+	if (!warned) {
+		warned = true;
+		WARNING("menuexec: selection window not implemented (step 6), choosing the first entry");
+	}
+	set_result(1);
+}
+
+// 0x35 a b: save point (step 8)
+static void stmt_save_point(void)
+{
+	rd16();
+	rd16();
+}
+
+static void stmt_load(void)
+{
+	PARAMS(params);
+	WARNING("Load not implemented yet (step 8)");
+}
+
+static void stmt_save(void)
+{
+	PARAMS(params);
+	WARNING("Save not implemented yet (step 8)");
+}
+
+// ---- Util ----
+
+static void util_msgwin_show(struct param_list *params)
+{
+	msgwin_show();
+}
+
+static void util_msgwin_hide(struct param_list *params)
+{
+	msgwin_hide();
+}
+
+// Util 3,n: 0 fade to black, 1 fade in to the back screen, 2 fade to white
+static void util_fade(struct param_list *params)
+{
+	switch (param(params, 1, 1)) {
+	case 0:
+		gfx_display_fade_out(0, 500);
+		break;
+	case 2:
+		gfx_display_fade_out(0xffffff, 500);
+		break;
+	default:
+		gfx_display_fade_in(500);
+		break;
+	}
+}
+
+static void util_ignore(struct param_list *params)
+{
+}
+
+static void util_wait_ms(struct param_list *params)
+{
+	unsigned ms = param(params, 1, 0);
+	vm_timer_t timer = vm_timer_create();
+	vm_timer_t target = timer + ms;
+	while (timer < target && !input_down(INPUT_CTRL)) {
+		vm_peek();
+		vm_timer_tick(&timer, min(target - timer, 16));
+	}
+}
+
+static void util_click_wait(struct param_list *params)
+{
+	wait_click();
+}
+
+static void util_random(struct param_list *params)
+{
+	set_result(1 + (rand() & 1));
+}
+
+/*
+ * Util 37: title menu (AI.exe 0x44b3a0 / 0x447430 / 0x447620 / 0x447750).
+ * Logo and buttons come from title_pt.gcc (surface 7); the clean background is
+ * in surface 2. Button k is at (116, 244 + 36 k), 408x36, three states stacked
+ * (normal, hover, pressed). Result -> var32[18]: 1 new game, 2 continue,
+ * 3 CG, 4 scene, 5 music, 6 ending.
+ */
+#define TITLE_X       116
+#define TITLE_Y       244
+#define TITLE_BTN_W   408
+#define TITLE_BTN_H   36
+#define TITLE_LOGO_X  28
+#define TITLE_LOGO_Y  108
+#define TITLE_LOGO_W  584
+#define TITLE_LOGO_H  120
+
+struct title_item { unsigned src_y; unsigned result; };
+
+static bool any_flag(unsigned first, unsigned count)
+{
+	for (unsigned i = 0; i < count; i++) {
+		if (mem_get_var4_packed(first + i) == 1)
+			return true;
+	}
+	return false;
+}
+
+static void title_draw_item(unsigned k, const struct title_item *it, unsigned state, unsigned gain)
+{
+	int y = TITLE_Y + TITLE_BTN_H * k;
+	// restore the clean background, then draw the button
+	kz_copy(TITLE_X, y, TITLE_BTN_W, TITLE_BTN_H, 2, TITLE_X, y, SURF_SCREEN, false);
+	kz_copy_ex(0, it->src_y + TITLE_BTN_H * state, TITLE_BTN_W, TITLE_BTN_H, SURF_TITLE,
+			TITLE_X, y, SURF_SCREEN, true, gain);
+}
+
+static int title_hit(unsigned nr, int mx, int my)
+{
+	if (mx < TITLE_X || mx >= TITLE_X + TITLE_BTN_W || my < TITLE_Y)
+		return -1;
+	unsigned k = (my - TITLE_Y) / TITLE_BTN_H;
+	return k < nr ? (int)k : -1;
+}
+
+static void util_title_menu(struct param_list *params)
+{
+	struct title_item items[6];
+	unsigned nr = 0;
+	items[nr++] = (struct title_item) { 0,     1 };   // new game
+	if (mem_get_var4_packed(1001) == 1)
+		items[nr++] = (struct title_item) { 108, 2 }; // continue
+	items[nr++] = (struct title_item) { 432,   5 };   // music
+	if (any_flag(200, 120))
+		items[nr++] = (struct title_item) { 216, 3 }; // CG
+	if (any_flag(400, 40))
+		items[nr++] = (struct title_item) { 324, 4 }; // scene
+	if (mem_get_var4_packed(152) == 1)
+		items[nr++] = (struct title_item) { 540, 6 }; // ending
+
+	// logo (the red one) and buttons fade in over the background
+	for (unsigned g = 32; g <= 255; g += 32) {
+		kz_copy(TITLE_LOGO_X, TITLE_LOGO_Y, TITLE_LOGO_W, TITLE_LOGO_H, 2,
+				TITLE_LOGO_X, TITLE_LOGO_Y, SURF_SCREEN, false);
+		kz_copy_ex(0, 768, TITLE_LOGO_W, TITLE_LOGO_H, SURF_TITLE,
+				TITLE_LOGO_X, TITLE_LOGO_Y, SURF_SCREEN, true, g);
+		for (unsigned k = 0; k < nr; k++)
+			title_draw_item(k, &items[k], 0, g);
+		vm_peek();
+		vm_delay(30);
+	}
+	for (unsigned k = 0; k < nr; k++)
+		title_draw_item(k, &items[k], 0, 255);
+
+	int hover = -1;
+	while (true) {
+		vm_peek();
+		vm_delay(16);
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		int h = title_hit(nr, cx, cy);
+		if (h != hover) {
+			if (hover >= 0)
+				title_draw_item(hover, &items[hover], 0, 255);
+			if (h >= 0)
+				title_draw_item(h, &items[h], 1, 255);
+			hover = h;
+		}
+		if (hover >= 0 && input_down(INPUT_ACTIVATE)) {
+			title_draw_item(hover, &items[hover], 2, 255);
+			input_wait_until_up(INPUT_ACTIVATE);
+			title_draw_item(hover, &items[hover], 0, 255);
+			set_result(items[hover].result);
+			return;
+		}
+	}
+}
+
+static void kz_init(void)
+{
+	alpha_init();
+	text_fg = 0xffffff;
+	text_bg = 0;
+	sv_set(SV_AREA_X1, 32);
+	sv_set(SV_AREA_Y1, 414);
+	sv_set(SV_AREA_X2, 624);
+	sv_set(SV_AREA_Y2, 480);
+	sv_set(SV_TEXT_X, 48);
+	sv_set(SV_TEXT_Y, 414);
+}
+
+struct game game_kawarazaki = {
+	.id = GAME_KAWARAZAKIKE,
+	.view = { SCREEN_W, SCREEN_H },
+	.surface_sizes = {
+		[0] = { 960, 960 },
+		[1] = { 960, 960 },
+		[2] = { 960, 480 },
+		[3] = { 960, 960 },
+		[4] = { 640, 600 },
+		[5] = { 640, 960 },
+		[6] = { 640, 208 },
+		[7] = { 1024, 1280 },
+		[8] = { 1280, 1280 },
+		[9] = { 656, 480 },
+		[10] = { 592, 1096 },
+		[11] = { 840, 392 },
+		[12] = { 272, 184 },
+		[SURF_BACKUP] = { 640, 480 },
+		[SURF_WORK] = { 640, 480 },
+	},
+	.bpp = 24,
+	.var4_size = VAR4_SIZE,
+	.mem16_size = MEM16_SIZE,
+	.mem_init = kz_mem_init,
+	.init = kz_init,
+	.unprefixed_zen = unprefixed_text,
+	.unprefixed_han = unprefixed_text,
+	.vm = {
+		.exec = vm_exec_aiw,
+		.eval = vm_eval_aiw,
+		.read_params = kz_read_params,
+		.end_code = 0xff,
+	},
+	.expr_op = {
+		[0xe0] = vm_expr_plus,
+		[0xe1] = vm_expr_minus_unsigned,
+		[0xe2] = vm_expr_mul,
+		[0xe3] = vm_expr_div,
+		[0xe4] = vm_expr_mod,
+		[0xe5] = vm_expr_rand_with_imm_range,
+		[0xe6] = vm_expr_and,
+		[0xe7] = vm_expr_or,
+		[0xe8] = vm_expr_bitand,
+		[0xe9] = vm_expr_bitior,
+		[0xea] = vm_expr_bitxor,
+		[0xeb] = vm_expr_lt,
+		[0xec] = vm_expr_gt,
+		[0xed] = vm_expr_lte,
+		[0xee] = vm_expr_gte,
+		[0xef] = vm_expr_eq,
+		[0xf0] = vm_expr_neq,
+		[0xf1] = vm_expr_imm16,
+		[0xf2] = vm_expr_imm32,
+		[0xf3] = vm_expr_cflag_packed,
+		[0xf4] = vm_expr_eflag_packed,
+		[0xf6] = vm_expr_var16_const16,
+		[0xf7] = vm_expr_var16_expr,
+		[0xf8] = expr_sysvar_const,
+		[0xf9] = expr_sysvar_expr,
+	},
+	.stmt_op = {
+		[0x00] = stmt_txt,
+		[0x01] = stmt_jmp,
+		[0x02] = stmt_util,
+		[0x03] = stmt_mesjmp,
+		[0x04] = stmt_mescall,
+		[0x05] = stmt_set_flags_const,
+		[0x06] = stmt_set_flags_expr,
+		[0x07] = stmt_set_var32,
+		[0x0a] = stmt_set_var16_const,
+		[0x0b] = stmt_set_var16_expr,
+		[0x0c] = stmt_set_sysvar_const,
+		[0x0d] = stmt_set_sysvar_expr,
+		[0x0e] = stmt_load,
+		[0x0f] = stmt_save,
+		[0x10] = stmt_jz,
+		[0x11] = stmt_defproc,
+		[0x12] = stmt_call,
+		[0x13] = vm_stmt_defmenu_aiw,
+		[0x14] = stmt_menuexec,
+		[0x16] = stmt_set_text_color,
+		[0x20] = stmt_wait,
+		[0x21] = stmt_text_clear,
+		[0x22] = stmt_commit_message,
+		[0x23] = stmt_load_image,
+		[0x24] = stmt_surface_copy,
+		[0x25] = stmt_surface_copy_masked,
+		[0x27] = stmt_surface_fill,
+		[0x2e] = stmt_ignore_params,
+		[0x2f] = stmt_ignore_params,
+		[0x30] = stmt_ignore_params,
+		[0x31] = stmt_ignore_params,
+		[0x32] = stmt_ignore_params,
+		[0x35] = stmt_save_point,
+		[0x37] = stmt_skip_dword,
+		[0xfe] = stmt_nop,
+	},
+	.util = {
+		[1] = util_msgwin_show,
+		[2] = util_msgwin_hide,
+		[3] = util_fade,
+		[24] = util_ignore,
+		[34] = util_ignore,
+		[36] = util_ignore,
+		[37] = util_title_menu,
+		[38] = util_ignore,
+		[45] = util_random,
+		[46] = util_click_wait,
+		[47] = util_ignore,
+		[48] = util_wait_ms,
+		[49] = util_ignore,
+	},
+};

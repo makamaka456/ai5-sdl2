@@ -534,6 +534,31 @@ static void set_game(const char *name)
 	case GAME_KAKYUUSEI2008:
 		game = &game_kakyuusei2008;
 		break;
+	case GAME_KAWARAZAKIKE:
+		game = &game_kawarazaki;
+		// archives are not compressed (opened ARCHIVE_RAW by asset_init)
+		config.mes.mes_type = 0;
+		config.file.mes.arc = true;
+		config.file.bg.arc = true;
+		config.file.voice.arc = true;
+		config.file.data.arc = true;
+		config.file.bgm.arc = true;
+		config.file.effect.arc = true;
+		if (!config.file.mes.name)
+			config.file.mes.name = string_new("mes.ARC");
+		if (!config.file.bg.name)
+			config.file.bg.name = string_new("gcc.ARC");
+		if (!config.file.voice.name)
+			config.file.voice.name = string_new("voice.ARC");
+		if (!config.file.data.name)
+			config.file.data.name = string_new("sequence.ARC");
+		if (!config.file.bgm.name)
+			config.file.bgm.name = string_new("bgm.AWF");
+		if (!config.file.effect.name)
+			config.file.effect.name = string_new("effect.AWF");
+		if (!config.start_mes)
+			config.start_mes = string_new("STARTUP.MES");
+		break;
 	default:
 		sys_error("Game \"%s\" not supported", name);
 	}
@@ -574,6 +599,8 @@ static bool set_game_from_config(void)
 		name = "shuusaku";
 	} else if (!strcmp(config.title, "花と蛇")) {
 		name = "hanahebi";
+	} else if (!strcmp(config.title, "河原崎家の一族")) {
+		name = "kawarazakike";
 	}
 	if (!name)
 		return false;
@@ -636,7 +663,8 @@ static bool mes_text_is_cp949(const char **names, unsigned nr_names)
 	if (!path)
 		return false;
 	// Kakyuusei (2008) stores its scripts uncompressed (INI MesType=0)
-	unsigned flags = ai5_target_game == GAME_KAKYUUSEI2008 ? ARCHIVE_RAW : 0;
+	unsigned flags = (ai5_target_game == GAME_KAKYUUSEI2008
+			|| ai5_target_game == GAME_KAWARAZAKIKE) ? ARCHIVE_RAW : 0;
 	struct archive *arc = archive_open(path, flags);
 	free(path);
 	if (!arc)
@@ -865,6 +893,9 @@ int main(int argc, char *argv[])
 			ini_name = path_get_icase("syuusaku.ini");
 		if (!ini_name)
 			ini_name = path_get_icase("aiwin.ini");
+		// Kawarazaki-ke (2003): AI.INI next to AI.exe
+		if (!ini_name && path_get_icase("AI.exe") && path_get_icase("gcc.ARC"))
+			ini_name = path_get_icase("AI.INI");
 		// Kakyuusei (no-CD Korean edition): the INI is in ELFIMAGE/, archive
 		// paths in it are relative to the game folder (".\ELFIMAGE\Mes.Arc")
 		if (!ini_name)
@@ -879,7 +910,9 @@ int main(int argc, char *argv[])
 
 	// handle ini without title
 	if (!config.title) {
-		char *name = path_basename(ini_name);
+		// path_get_icase() below reuses path_basename()'s buffer: copy the name
+		char name[PATH_MAX];
+		snprintf(name, sizeof(name), "%s", path_basename(ini_name));
 		// FIXME: other games probably use aiwin.ini
 		char *hh2d = NULL;
 		if (!strcasecmp(name, "syuusaku.ini") || !strcasecmp(name, "aiwin.ini")) {
@@ -887,6 +920,8 @@ int main(int argc, char *argv[])
 		} else if ((hh2d = path_get_icase("HH2D.exe"))) {
 			free(hh2d);
 			config.title = string_new("花と蛇");
+		} else if (!strcasecmp(name, "AI.INI")) {
+			config.title = string_new("河原崎家の一族");
 		} else if (have_game) {
 			config.title = string_new(ai5_games[ai5_target_game].description);
 		} else {
@@ -964,6 +999,15 @@ int main(int argc, char *argv[])
 	// Kakyuusei (2008) Korean patch: script text in CP949, no marker file
 	if (ai5_target_game == GAME_KAKYUUSEI2008 && !text_encoding_is_cp949()) {
 		const char *names[] = { "SCENE_A01.MES", "01M.MES", "A_TALK.MES" };
+		if (mes_text_is_cp949(names, ARRAY_SIZE(names))) {
+			NOTICE("Korean patch detected: using Korean mode");
+			text_encoding = TEXT_ENCODING_CP949;
+		}
+	}
+
+	// Kawarazaki-ke Korean patch: script text in CP949, no marker file
+	if (ai5_target_game == GAME_KAWARAZAKIKE && !text_encoding_is_cp949()) {
+		const char *names[] = { "S1.MES", "S2.MES", "S3.MES" };
 		if (mes_text_is_cp949(names, ARRAY_SIZE(names))) {
 			NOTICE("Korean patch detected: using Korean mode");
 			text_encoding = TEXT_ENCODING_CP949;
