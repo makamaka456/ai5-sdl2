@@ -3682,8 +3682,9 @@ struct title_item { unsigned src_y; unsigned result; };
 // AI5_OPEN_ALL=1 (launcher setting): every gallery entry is open
 static bool open_all(void)
 {
+	// unset = open (like the other games); the launcher sets 0 / 1
 	const char *v = getenv("AI5_OPEN_ALL");
-	return v && *v == '1';
+	return !v || *v != '0';
 }
 
 static bool flag_on(unsigned i)

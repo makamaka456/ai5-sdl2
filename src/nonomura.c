@@ -2621,8 +2621,9 @@ static void util_mask_wipe(struct param_list *params)
 
 static bool open_all(void)
 {
+	// unset = open (like the other games); the launcher sets 0 / 1
 	const char *v = getenv("AI5_OPEN_ALL");
-	return v && *v == '1';
+	return !v || *v != '0';
 }
 
 static void title_button(unsigned i, unsigned item, int y0, unsigned state)
