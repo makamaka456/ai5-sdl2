@@ -1490,6 +1490,41 @@ static void sel_draw_button(int x, int y, int w, int h, bool hot, const char *te
 	gfx_dirty(SURF_FRONT, x, y, w, h);
 }
 
+#define SEL_ROWS       4
+#define SEL_ROW_H      18
+#define SEL_TOP        392
+#define SEL_X0         32
+#define SEL_COL_W      288
+#define SEL_ONE_COL_W  584
+
+// draw the choice lines inside the message window; row `sel` gets the bar
+static void sel_draw_items(char labels[][256], unsigned n, const int *ix, const int *iy,
+		int cw, int sel)
+{
+	kz_copy(0, MSGWIN_Y, SCREEN_W, MSGWIN_H, SURF_WORK, 0, MSGWIN_Y, SURF_FRONT, false);
+	SDL_Surface *dst = surf(SURF_FRONT);
+	gfx_text_set_colors(0, 0xffffff);
+	gfx_text_set_size(FONT_SIZE, 2);
+	for (unsigned i = 0; i < n; i++) {
+		if ((int)i == sel) {
+			for (int y = 0; y < SEL_ROW_H; y++) {
+				uint8_t *dp = px(dst, ix[i], iy[i] + y);
+				memset(dp, 200, cw * 3);
+			}
+		}
+		const uint8_t *t = (const uint8_t*)labels[i];
+		bool sjis = !label_utf8 && ai5_text_looks_sjis(labels[i]);
+		int tx = ix[i];
+		while (*t) {
+			bool wide;
+			int ch = label_next(&t, sjis, &wide);
+			gfx_text_draw_glyph(tx, iy[i] + 1, SURF_FRONT, ch);
+			tx += wide ? FONT_SIZE : FONT_SIZE / 2;
+		}
+	}
+	gfx_dirty(SURF_FRONT, 0, MSGWIN_Y, SCREEN_W, MSGWIN_H);
+}
+
 static void stmt_menuexec(void)
 {
 	PARAMS(params);
@@ -1525,7 +1560,8 @@ static void stmt_menuexec(void)
 	// seq[k] (0-based, clamped; 0 after the list ends), no clicking needed
 	static int dbg_pick_k;
 	const char *pick = getenv("KZ_DBG_PICK");
-	if (pick) {
+	const char *ui_from = getenv("KZ_DBG_UI_FROM"); // from this menu on, show the real menu
+	if (pick && !(ui_from && dbg_pick_k >= atoi(ui_from))) {
 		int want = 0, idx = 0;
 		const char *p = pick;
 		while (p && *p && idx < dbg_pick_k) {
@@ -1556,47 +1592,62 @@ static void stmt_menuexec(void)
 	}
 
 	present();
-	// remember the screen, lay out the buttons
-	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_WORK, false);
-	int bh = 34, gap = 10;
-	int total = n * bh + (n - 1) * gap;
-	int y0 = (SCREEN_H - total) / 2 - 20;
-	int bx[SEL_MAX], bw[SEL_MAX];
+	/*
+	 * Original layout (seen in Wine): the choices are text lines inside the
+	 * message window, 18 px apart, first bar row y=392, text from x=32. The
+	 * chosen row gets a light grey (200,200,200) bar; with 4 rows or fewer
+	 * the bar is the whole window width (x 32..615), with more the choices
+	 * fill columns of 4 rows, 288 px wide each (checked with 5 choices; the
+	 * width of the second column and more than 8 choices were not seen).
+	 * Before a key is pressed nothing is chosen; Down picks the first row.
+	 */
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_WORK, false);
+	msgwin_draw_frame(SURF_WORK);
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
+	unsigned cols = (n + SEL_ROWS - 1) / SEL_ROWS;
+	int cw = cols <= 1 ? SEL_ONE_COL_W : (cols == 2 ? SEL_COL_W : SEL_ONE_COL_W / (int)cols);
+	int ix[SEL_MAX], iy[SEL_MAX];
 	for (unsigned i = 0; i < n; i++) {
-		bw[i] = sel_text_width(labels[i]) + 40;
-		if (bw[i] < 160)
-			bw[i] = 160;
-		bx[i] = (SCREEN_W - bw[i]) / 2;
-		sel_draw_button(bx[i], y0 + i * (bh + gap), bw[i], bh, false, labels[i], i % 5);
+		ix[i] = SEL_X0 + (cols <= 1 ? 0 : (int)(i / SEL_ROWS) * cw);
+		iy[i] = SEL_TOP + (cols <= 1 ? (int)i : (int)(i % SEL_ROWS)) * SEL_ROW_H;
 	}
+	int sel = -1;
+	sel_draw_items(labels, n, ix, iy, cw, sel);
+	gfx_dirty(SURF_FRONT, 0, MSGWIN_Y, SCREEN_W, MSGWIN_H);
 
-	int hover = -1;
 	unsigned result = 0;
+	unsigned last_cx, last_cy;
+	cursor_get_pos(&last_cx, &last_cy);
 	while (!result) {
-		vm_peek(); // buttons are drawn on the front surface: no animation here
+		vm_peek(); // drawn on the front surface: no animation here
 		vm_delay(16);
 		unsigned cx, cy;
 		cursor_get_pos(&cx, &cy);
 		int h = -1;
-		for (unsigned i = 0; i < n; i++) {
-			int by = y0 + i * (bh + gap);
-			if ((int)cx >= bx[i] && (int)cx < bx[i] + bw[i] && (int)cy >= by && (int)cy < by + bh)
-				h = i;
-		}
-		if (h != hover) {
-			for (int k = 0; k < 2; k++) {
-				int i = k ? h : hover;
-				if (i < 0)
-					continue;
-				int by = y0 + i * (bh + gap);
-				kz_copy(bx[i], by, bw[i], bh, SURF_WORK, bx[i], by, SURF_FRONT, false);
-				sel_draw_button(bx[i], by, bw[i], bh, k == 1, labels[i], i % 5);
+		if (cx != last_cx || cy != last_cy) { // the mouse moved: it picks the row
+			for (unsigned i = 0; i < n; i++)
+				if ((int)cx >= ix[i] && (int)cx < ix[i] + cw && (int)cy >= iy[i] &&
+						(int)cy < iy[i] + SEL_ROW_H)
+					h = i;
+			last_cx = cx;
+			last_cy = cy;
+			if (h >= 0 && h != sel) {
+				sel = h;
+				sel_draw_items(labels, n, ix, iy, cw, sel);
 			}
-			hover = h;
 		}
-		if (hover >= 0 && input_down(INPUT_ACTIVATE)) {
+		if (input_down(INPUT_DOWN)) {
+			input_wait_until_up(INPUT_DOWN);
+			sel = sel < 0 ? 0 : (sel + 1) % (int)n;
+			sel_draw_items(labels, n, ix, iy, cw, sel);
+		} else if (input_down(INPUT_UP)) {
+			input_wait_until_up(INPUT_UP);
+			sel = sel < 0 ? (int)n - 1 : (sel + (int)n - 1) % (int)n;
+			sel_draw_items(labels, n, ix, iy, cw, sel);
+		}
+		if (sel >= 0 && input_down(INPUT_ACTIVATE)) {
 			input_wait_until_up(INPUT_ACTIVATE);
-			result = numbers[hover];
+			result = numbers[sel];
 		}
 	}
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
