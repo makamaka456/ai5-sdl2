@@ -52,6 +52,9 @@ public class LauncherActivity extends Activity {
     // file that marks the Korean translation ("" = no Korean version or the
     // engine detects it itself).  One row per game: Korean / Japanese is
     // chosen automatically from the folder or in the game's [설정].
+    // Hidden until they are released on purpose (rows removed, folder settings kept):
+    //   { "kakyuusei", "하급생 (1998)", "", "" }, { "beyond", "비욘드 (ビ・ヨンド)", "", "" },
+    //   { "shangrlia", "샹그릴라 (SHANGRLIA)", "", "" }
     static final String[][] GAMES = {
         { "hanahebi",           "꽃과뱀 (花と蛇)",                 "한글패치판·일본어판 자동 감지", "" },
         // Nonomura Byouin: the Korean patch (NonoKR.dll) is read by the engine
@@ -64,14 +67,11 @@ public class LauncherActivity extends Activity {
         { "shuusaku",           "취작",                             "", "AIWINK.INI" },
         { "doukyuusei2",        "동급생2",                          "", "AI5J2K.INI" },
         { "doukyuusei",         "동급생 Windows판",                 "", "" },
-        { "kakyuusei",          "하급생 (1998)",                    "", "" },
         // Kakyuusei 2008 (Windows version, Korean patch): the engine detects
         // the Korean script text itself
         { "kakyuusei2008",      "하급생 (2008)",                    "한글패치판·일본어판 자동 감지", "" },
         { "aishimai",           "애자매 ～두 사람의 과실～",        "", "" },
         { "yuno",               "YU-NO (이 세상 끝에서 사랑을 노래하는 소녀)", "", "vMES.ARC" },
-        { "beyond",             "비욘드 (ビ・ヨンド)",              "", "" },
-        { "shangrlia",          "샹그릴라 (SHANGRLIA)",             "", "" },
     };
 
     private ArrayAdapter<String> adapter;
