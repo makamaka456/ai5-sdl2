@@ -264,7 +264,13 @@ final class ButtonLayer {
                 skipButton = b;
             b.setOnClickListener(v -> onButton((String) v.getTag()));
             b.setOnTouchListener(this::dragTouch);
-            overlay.addView(b, 0, new FrameLayout.LayoutParams(
+            // a button places itself as soon as it knows its size (a button that
+            // was only measured once could end up off screen)
+            b.addOnLayoutChangeListener((v, l, t, r, bt, ol, ot, or, ob) -> {
+                if (r - l != or - ol || bt - t != ob - ot)
+                    placeOne((Button) v);
+            });
+            overlay.addView(b, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             buttons.add(b);
         }
@@ -273,40 +279,60 @@ final class ButtonLayer {
 
     // positions are kept as fractions of the screen so they survive rotation
     void placeButtons() {
+        if (overlay.getWidth() == 0 || overlay.getHeight() == 0) {
+            overlay.postDelayed(this::placeButtons, 100); // not laid out yet
+            return;
+        }
+        for (Button b : buttons)
+            placeOne(b);
+    }
+
+    private void placeOne(Button b) {
         int w = overlay.getWidth(), h = overlay.getHeight();
         if (w == 0 || h == 0)
             return;
         int margin = dp(10);
-        for (Button b : buttons) {
-            String id = (String) b.getTag();
-            String[] d = def(id);
-            BtnCfg c = cfg(id);
-            // a new button may not be laid out yet: measure it ourselves
-            // (with width 0 the right-hand buttons ended up off screen)
-            if (b.getWidth() <= 0 || b.getHeight() <= 0)
-                b.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.AT_MOST),
-                        View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST));
-            int bw = b.getWidth() > 0 ? b.getWidth() : b.getMeasuredWidth();
-            int bh = b.getHeight() > 0 ? b.getHeight() : b.getMeasuredHeight();
-            float x, y;
-            if (c.x >= 0 && c.y >= 0) {
-                x = c.x * w - bw / 2f;
-                y = c.y * h - bh / 2f;
-            } else if (!d[5].isEmpty()) {
-                x = Float.parseFloat(d[5]) * w - bw / 2f;
-                y = Float.parseFloat(d[3]) * h - bh / 2f;
-            } else {
-                x = d[2].equals("left") ? margin : w - bw - margin;
-                y = Float.parseFloat(d[3]) * h - bh / 2f;
-            }
-            b.setX(Math.max(0, Math.min(w - bw, x)));
-            b.setY(Math.max(0, Math.min(h - bh, y)));
+        String id = (String) b.getTag();
+        String[] d = def(id);
+        BtnCfg c = cfg(id);
+        // a new button may not be laid out yet: measure it ourselves
+        // (with width 0 the right-hand buttons ended up off screen)
+        if (b.getWidth() <= 0 || b.getHeight() <= 0)
+            b.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.AT_MOST),
+                    View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST));
+        int bw = b.getWidth() > 0 ? b.getWidth() : b.getMeasuredWidth();
+        int bh = b.getHeight() > 0 ? b.getHeight() : b.getMeasuredHeight();
+        float x, y;
+        if (c.x >= 0 && c.y >= 0 && c.x <= 1 && c.y <= 1) {
+            x = c.x * w - bw / 2f;
+            y = c.y * h - bh / 2f;
+        } else if (!d[5].isEmpty()) {
+            x = Float.parseFloat(d[5]) * w - bw / 2f;
+            y = Float.parseFloat(d[3]) * h - bh / 2f;
+        } else {
+            x = d[2].equals("left") ? margin : w - bw - margin;
+            y = Float.parseFloat(d[3]) * h - bh / 2f;
         }
+        b.setX(Math.max(0, Math.min(w - bw, x)));
+        b.setY(Math.max(0, Math.min(h - bh, y)));
     }
 
     // ------------------------------------------------------------ button editor
 
     private float dragDX, dragDY, downX, downY;
+
+    // the overlay's position on the screen (raw touch coordinates are screen coordinates)
+    private int overlayLeft() {
+        int[] p = new int[2];
+        overlay.getLocationOnScreen(p);
+        return p[0];
+    }
+
+    private int overlayTop() {
+        int[] p = new int[2];
+        overlay.getLocationOnScreen(p);
+        return p[1];
+    }
     private boolean dragged;
 
     private boolean dragTouch(View v, MotionEvent e) {
@@ -332,8 +358,8 @@ final class ButtonLayer {
         }
         switch (e.getActionMasked()) {
         case MotionEvent.ACTION_DOWN:
-            dragDX = v.getX() - e.getRawX();
-            dragDY = v.getY() - e.getRawY();
+            dragDX = v.getX() - (e.getRawX() - overlayLeft());
+            dragDY = v.getY() - (e.getRawY() - overlayTop());
             downX = e.getRawX();
             downY = e.getRawY();
             dragged = false;
@@ -342,8 +368,8 @@ final class ButtonLayer {
             if (Math.abs(e.getRawX() - downX) + Math.abs(e.getRawY() - downY) > dp(8))
                 dragged = true;
             if (dragged) {
-                v.setX(Math.max(0, Math.min(overlay.getWidth() - v.getWidth(), e.getRawX() + dragDX)));
-                v.setY(Math.max(0, Math.min(overlay.getHeight() - v.getHeight(), e.getRawY() + dragDY)));
+                v.setX(Math.max(0, Math.min(overlay.getWidth() - v.getWidth(), e.getRawX() - overlayLeft() + dragDX)));
+                v.setY(Math.max(0, Math.min(overlay.getHeight() - v.getHeight(), e.getRawY() - overlayTop() + dragDY)));
             }
             return true;
         case MotionEvent.ACTION_UP:
@@ -501,7 +527,8 @@ final class ButtonLayer {
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER);
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lp.bottomMargin = dp(8);
         overlay.addView(editPanel, lp);
     }
 
@@ -517,6 +544,28 @@ final class ButtonLayer {
         selected = id;
         buildButtons();
         updatePanel();
+    }
+
+    // the settings panel sits at the bottom, or at the top when the selected
+    // button is in the lower half (so it never covers the button)
+    private void movePanel() {
+        if (editPanel == null)
+            return;
+        boolean low = false;
+        if (selected != null) {
+            for (Button b : buttons) {
+                if (selected.equals(b.getTag()))
+                    low = b.getY() + b.getHeight() / 2f > overlay.getHeight() / 2f;
+            }
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) editPanel.getLayoutParams();
+        lp.gravity = (low ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = low ? dp(60) : 0;
+        lp.bottomMargin = low ? 0 : dp(8);
+        editPanel.setLayoutParams(lp);
+        // the panel and the bar stay below the buttons
+        for (Button b : buttons)
+            b.bringToFront();
     }
 
     private void updatePanel() {
@@ -537,6 +586,7 @@ final class ButtonLayer {
         alphaBar.setEnabled(has);
         sizeBar.setEnabled(has);
         panelUpdating = false;
+        overlay.post(this::movePanel);
     }
 
     private String serializeStage() {
@@ -578,6 +628,8 @@ final class ButtonLayer {
         editPanel = null;
         stage.clear();
         buildButtons();
+        overlay.requestLayout();
+        overlay.postDelayed(this::placeButtons, 150);
         host.onEditEnd();
     }
 
