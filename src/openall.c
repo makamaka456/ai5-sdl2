@@ -46,11 +46,22 @@ static const struct oa_game games[] = {
 	{ GAME_DOUKYUUSEI,
 		{ "START", "OMOIDE", "MUSIC", NULL },
 		{ { 787, 1 }, { 1726, 112 }, { 1898, 2 } } },
+	// YU-NO: the system menu's SP corner (CG / music) appears once 4003 is set
+	{ GAME_YUNO,
+		{ "MENU", NULL },
+		{ { 4003, 1 } } },
 	// Kakyuusei 2008: every flag the memory / CG scripts test
 	{ GAME_KAKYUUSEI2008,
 		{ "GIRLS", "*_M", "*_CG", NULL },
 		{ { 100, 3900 } } },
 };
+
+// AI5_OPEN_ALL on (unset or not "0"), for games that open their galleries in C code
+bool openall_enabled(void)
+{
+	const char *v = getenv("AI5_OPEN_ALL");
+	return !v || *v != '0';
+}
 
 bool openall_active;
 static const struct oa_game *cur;

@@ -146,7 +146,7 @@ unsigned shuusaku_scene_viewer_char_select(void)
 
 	for (int i = 0; i < NR_CHAR; i++) {
 		SDL_Rect *r = &characters[i].pos;
-		characters[i].enabled = mem_get_var4_packed(characters[i].enabled_flag) == 9;
+		characters[i].enabled = openall_enabled() || mem_get_var4_packed(characters[i].enabled_flag) == 9;
 		if (!characters[i].enabled) {
 			gfx_copy(r->x, r->y, r->w, r->h, CS_DISABLED, r->x, r->y, SCREEN);
 		}
@@ -410,7 +410,7 @@ unsigned shuusaku_scene_viewer_scene_select(enum sched_character ch, bool need_b
 	struct scene *list = scene_lists[ch];
 	bool scene_enabled[20] = {0};
 	for (int i = 0; list[i].flag_no; i++) {
-		if (mem_get_var4_packed(scene_lists[ch][i].flag_no)) {
+		if (openall_enabled() || mem_get_var4_packed(scene_lists[ch][i].flag_no)) {
 			blit_thumbnail(i);
 			scene_enabled[i] = true;
 		} else {

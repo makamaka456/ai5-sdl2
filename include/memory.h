@@ -100,6 +100,7 @@ static inline uint8_t *mem_var4(void)
 extern bool openall_active;
 bool openall_forced(unsigned i);
 void openall_script(const char *mes_name);
+bool openall_enabled(void);
 
 static inline uint8_t mem_get_var4(unsigned i)
 {

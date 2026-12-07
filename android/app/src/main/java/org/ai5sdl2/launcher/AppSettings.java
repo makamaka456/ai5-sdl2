@@ -72,7 +72,7 @@ final class AppSettings {
         switch (game) {
         case "hanahebi": case "nonomura": case "kawarazakike":
         case "isaku": case "doukyuusei2": case "doukyuusei":
-        case "aishimai": case "kakyuusei2008":
+        case "aishimai": case "kakyuusei2008": case "shuusaku": case "yuno":
             return true;
         default:
             return false;
