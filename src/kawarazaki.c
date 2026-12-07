@@ -3821,6 +3821,9 @@ static void util_title_menu(struct param_list *params)
 			input_wait_until_up(INPUT_ACTIVATE);
 			title_draw_item(hover, &items[hover], 0, 255);
 			freeze();
+			if (items[hover].result >= 3)
+				NOTICE("title menu %u, AI5_OPEN_ALL=%s", items[hover].result,
+						getenv("AI5_OPEN_ALL") ? getenv("AI5_OPEN_ALL") : "(unset)");
 			if (open_all() && items[hover].result >= 3) {
 				oa_gallery = true;
 				open_all_apply();

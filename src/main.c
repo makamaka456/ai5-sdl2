@@ -773,6 +773,11 @@ int main(int argc, char *argv[])
 {
 #ifdef __ANDROID__
 	android_stdio_to_logcat();
+	// launcher settings as the engine got them (checked over adb / logcat)
+	printf("launcher env: AI5_OPEN_ALL=%s AI5_EXE=%s AI5_STRETCH=%s\n",
+			getenv("AI5_OPEN_ALL") ? getenv("AI5_OPEN_ALL") : "(unset)",
+			getenv("AI5_EXE") ? getenv("AI5_EXE") : "(unset)",
+			getenv("AI5_STRETCH") ? getenv("AI5_STRETCH") : "(unset)");
 	sys_error_handler = android_error_handler;
 	atexit(android_quick_exit);
 #endif
