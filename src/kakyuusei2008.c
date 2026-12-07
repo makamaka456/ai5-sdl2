@@ -87,11 +87,32 @@ static void k8_default_name(bool fill_empty)
 	memcpy(p, name_ko, 6);
 }
 
+/*
+ * System[10](mode[, color]) = show the back buffer. AI5WIN.exe 0x42a860 calls
+ * the present function 0x42a8b0(mode, color, fill) with fill = 1 whenever the
+ * script gives two or more parameters (a third one is not read; the
+ * parameter count at +0x4bbf4 is the same one System[12] 0x42b040 tests),
+ * else with color 0 and no fill. Modes 0 and 1 fill with the color, mode 2
+ * never does.
+ * nonomura_present fills only for mode 0 with two parameters (or a nonzero
+ * third one), so LIBLARY sub 28(1) "hide the screen" = [10](1,0) faded to the
+ * back buffer, which still held the screen before the last [10] (the girl who
+ * had just faded out), instead of to black: she came back for a moment
+ * between two scenes (phone recordings, 2026-12-08).
+ */
 static void (*nonomura_sys10_fn)(struct param_list *params);
 static void kakyuusei2008_sys10(struct param_list *params)
 {
 	if (!strcasecmp(mem_mes_name(), "NAME.MES"))
 		k8_default_name(true);
+	if (params->nr_params >= 2) {
+		uint32_t mode = params->params[0].type == MES_PARAM_EXPRESSION
+			? params->params[0].val : 0;
+		if (params->nr_params < 3)
+			params->nr_params = 3;
+		params->params[2].type = MES_PARAM_EXPRESSION;
+		params->params[2].val = mode <= 1;
+	}
 	nonomura_sys10_fn(params);
 }
 
