@@ -1822,6 +1822,9 @@ static bool slot_used(unsigned n)
 
 static void open_all_restore(void);
 
+// the memo typed in the save window (NULL = none)
+static const char *save_memo;
+
 static void save_slot(unsigned n)
 {
 	open_all_restore();
@@ -1832,12 +1835,11 @@ static void save_slot(unsigned n)
 	slots_load();
 	if (n >= 1 && n <= NR_SLOTS) {
 		slots[n].time = (uint32_t)time(NULL);
+		if (save_memo) // saved from the save window (not an internal save): remember it
+			slots[0].time = n;
 		memset(slots[n].memo, 0, sizeof(slots[n].memo));
-		// the message on screen, cut at a character boundary
-		size_t len = min(strlen(cur_text), sizeof(slots[n].memo) - 1);
-		while (len > 0 && (cur_text[len] & 0xc0) == 0x80)
-			len--;
-		memcpy(slots[n].memo, cur_text, len);
+		if (save_memo)
+			snprintf(slots[n].memo, sizeof(slots[n].memo), "%s", save_memo);
 		slots_store();
 	}
 }
@@ -2299,7 +2301,6 @@ static void replay_records(void)
 #define ROW_PITCH 40
 #define TAB_X   (PANEL_X + 556)
 #define TAB_W   44
-static const int tab_y[5][2] = { {48, 112}, {120, 186}, {192, 262}, {264, 338}, {344, 432} };
 
 static int draw_label(unsigned dst, int x, int y, const char *text, uint32_t fg)
 {
@@ -2317,15 +2318,47 @@ static int draw_label(unsigned dst, int x, int y, const char *text, uint32_t fg)
 	return x - x0;
 }
 
-// "No.NN  date  memo": the memo is game text; the empty marker is ours
-static void slot_text(unsigned n, char *out, size_t size, bool *ours)
+/*
+ * Original look (measured in Wine): rows of sl_pt.gcc digit glyphs, the empty
+ * row label from sl_pt.gcc, tab / close sprites with states (0 white, 1 cyan =
+ * mouse over, 2 red = pressed, 3 grey = current page), and an underline under a
+ * row: cyan while the mouse is over it, red under the slot saved last.
+ *   row i (0..9): underline top y = 57 + 40 i, x = 52; text top y = 59 + 40 i
+ *   tab p (0..3): (572, 56 + 72 p) sprite cell (4 p + state) of 26 x 58;
+ *   close: (572, 352) cell (16 + state)
+ */
+#define SL_ROW_TOP   57
+#define SL_ROW_X     52
+#define SL_TAB_X     572
+#define SL_TAB_W     26
+#define SL_TAB_H     58
+#define SL_GLYPH_Y   64
+#define SL_GLYPH_H   16
+
+static const int sl_tab_y[5] = { 56, 128, 200, 272, 352 };
+
+// draw a glyph cell of the digit strip, return its advance
+static int sl_glyph(int x, int y, int src_x, int w, int adv)
 {
-	*ours = false;
-	if (!slot_used(n)) {
-		*ours = true;
-		snprintf(out, size, "No.%02u  비어 있음", n);
-		return;
+	kz_copy(src_x, SL_GLYPH_Y, w, SL_GLYPH_H, SURF_SLPT, x, y, SURF_FRONT, true);
+	return adv;
+}
+
+static int sl_number(int x, int y, unsigned v, int digits)
+{
+	int x0 = x;
+	for (int k = digits - 1; k >= 0; k--) {
+		unsigned d = v;
+		for (int j = 0; j < k; j++)
+			d /= 10;
+		d %= 10;
+		x += sl_glyph(x, y, 40 + 12 * (int)d, 12, 12);
 	}
+	return x - x0;
+}
+
+static bool slot_when(unsigned n, struct tm *out)
+{
 	slots_load();
 	time_t t = slots[n].time;
 	if (!t) {
@@ -2336,34 +2369,220 @@ static void slot_text(unsigned n, char *out, size_t size, bool *ours)
 		free(p);
 	}
 	struct tm *tm = localtime(&t);
-	char when[32] = "";
-	if (tm)
-		strftime(when, sizeof(when), "%Y/%m/%d %H:%M", tm);
-	*ours = true;
-	snprintf(out, size, "No.%02u  %s  %s", n, when, slots[n].memo);
+	if (!tm)
+		return false;
+	*out = *tm;
+	return true;
 }
 
-static void slot_draw(const char *panel, unsigned page, bool save_mode)
+// the slot saved last (newest time), 0 if none
+static unsigned slot_last_saved(void)
 {
-	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
-	(void)panel;
-	for (unsigned i = 0; i < 10; i++) {
-		char line[160];
-		bool ours;
-		slot_text(page * 10 + i + 1, line, sizeof(line), &ours);
-		bool used = slot_used(page * 10 + i + 1);
-		label_utf8 = ours;
-		draw_label(SURF_FRONT, ROW_X + 16, ROW_Y + i * ROW_PITCH + 7, line,
-				used ? 0xffffff : 0x808080);
-		label_utf8 = false;
+	slots_load();
+	if (slots[0].time >= 1 && slots[0].time <= NR_SLOTS && slot_used(slots[0].time))
+		return slots[0].time;
+	unsigned best = 0;
+	time_t best_t = 0;
+	for (unsigned n = 1; n <= NR_SLOTS; n++) {
+		if (!slot_used(n))
+			continue;
+		struct tm tm;
+		if (!slot_when(n, &tm))
+			continue;
+		time_t t = mktime(&tm);
+		if (t >= best_t) {
+			best_t = t;
+			best = n;
+		}
 	}
-	// current page tab: cyan frame
-	int ty = PANEL_Y + tab_y[page][0], th = tab_y[page][1] - tab_y[page][0];
-	kz_fill(TAB_X, ty, TAB_W, 2, SURF_FRONT, 0x00e0ff);
-	kz_fill(TAB_X, ty + th - 2, TAB_W, 2, SURF_FRONT, 0x00e0ff);
-	kz_fill(TAB_X, ty, 2, th, SURF_FRONT, 0x00e0ff);
-	kz_fill(TAB_X + TAB_W - 2, ty, 2, th, SURF_FRONT, 0x00e0ff);
+	return best;
+}
+
+static void slot_draw_row(unsigned n, unsigned row, int line)
+{
+	int top = SL_ROW_TOP + row * ROW_PITCH;
+	int y = top + 2;
+	if (!slot_used(n)) {
+		kz_copy(176, SL_GLYPH_Y, 60, 18, SURF_SLPT, 272, top + 3, SURF_FRONT, true);
+	} else {
+		int x = SL_ROW_X;
+		x += sl_glyph(x, y, 0, 16, 16);          // "No"
+		x += sl_number(x, y, n, 2);
+		x += sl_glyph(x, y, 17, 7, 12);          // "." and a space
+		struct tm tm;
+		if (slot_when(n, &tm)) {
+			x += sl_number(x, y, tm.tm_year + 1900, 4);
+			x += sl_glyph(x, y, 24, 8, 8);
+			x += sl_number(x, y, tm.tm_mon + 1, 2);
+			x += sl_glyph(x, y, 24, 8, 8);
+			x += sl_number(x, y, tm.tm_mday, 2);
+			x += 8;
+			x += sl_number(x, y, tm.tm_hour, 2);
+			x += sl_glyph(x, y, 33, 8, 8);
+			x += sl_number(x, y, tm.tm_min, 2);
+			x += sl_glyph(x, y, 33, 8, 8);
+			x += sl_number(x, y, tm.tm_sec, 2);
+		}
+		slots_load();
+		if (slots[n].memo[0]) { // a memo typed by the player
+			label_utf8 = true;
+			draw_label(SURF_FRONT, x + 14, top + 1, slots[n].memo, 0xffffff);
+			label_utf8 = false;
+		}
+	}
+	if (line) // 1 cyan (mouse over), 2 red (saved last)
+		kz_copy(12, line == 1 ? 93 : 125, 492, 3, SURF_SLPT, SL_ROW_X, top, SURF_FRONT, true);
+}
+
+// tab state: 0 white, 1 cyan, 3 grey (current page); tab 4 = close
+static void slot_draw_tab(int t, int state)
+{
+	int cell = t < 4 ? t * 4 + state : 16 + state;
+	int h = t < 4 ? SL_TAB_H : 60;
+	kz_copy(cell * 28, 0, SL_TAB_W, h, SURF_SLPT, SL_TAB_X, sl_tab_y[t], SURF_FRONT, true);
+}
+
+static void slot_draw(unsigned page, bool save_mode, int hover_row, int hover_tab)
+{
 	(void)save_mode;
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
+	unsigned last = slot_last_saved();
+	for (unsigned i = 0; i < 10; i++) {
+		unsigned n = page * 10 + i + 1;
+		int line = (int)i == hover_row ? 1 : (n == last ? 2 : 0);
+		slot_draw_row(n, i, line);
+	}
+	for (int t = 0; t < 5; t++)
+		slot_draw_tab(t, t == (int)page ? 3 : (t == hover_tab ? 1 : 0));
+	gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
+}
+
+/*
+ * Confirm windows of sl_pt.gcc (centred): save "데이터를 저장하시겠습니까?" with
+ * [메모 편집] [확인] [취소], the memo window with a text field, and load
+ * "데이터를 불러오시겠습니까?" with [확인] [취소]. Button hit boxes are relative to
+ * the window. Returns 1 = OK, 0 = cancel, 2 = edit memo.
+ */
+struct dlg_btn { int x, y, w, h; };
+static int sl_dialog(int kind) // 0 save, 1 memo, 2 load
+{
+	static const struct { int sx, sy, w, h; } img[3] = {
+		{ 0, 152, 385, 104 }, { 0, 256, 385, 129 }, { 385, 156, 271, 94 } };
+	static const struct dlg_btn btn[3][3] = {
+		{ { 33, 54, 86, 22 }, { 149, 54, 86, 22 }, { 266, 54, 86, 22 } },    // memo, ok, cancel
+		{ { 22, 90, 96, 24 }, { 148, 90, 90, 24 }, { 262, 90, 92, 24 } },    // clear, ok, cancel
+		{ { 0, 0, 0, 0 }, { 32, 47, 86, 22 }, { 149, 47, 86, 22 } } };       // -, ok, cancel
+	int w = img[kind].w, h = img[kind].h;
+	int x0 = (SCREEN_W - w) / 2, y0 = (SCREEN_H - h) / 2;
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_NEW, false);
+	kz_copy(img[kind].sx, img[kind].sy, w, h, SURF_SLPT, x0, y0, SURF_FRONT, true);
+	gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
+	int result = -1;
+	while (result < 0) {
+		vm_peek();
+		vm_delay(16);
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			result = 0;
+		} else if (input_down(INPUT_ACTIVATE)) {
+			unsigned cx, cy;
+			cursor_get_pos(&cx, &cy);
+			input_wait_until_up(INPUT_ACTIVATE);
+			for (int b = 0; b < 3; b++) {
+				if (!btn[kind][b].w)
+					continue;
+				if ((int)cx >= x0 + btn[kind][b].x && (int)cx < x0 + btn[kind][b].x + btn[kind][b].w
+						&& (int)cy >= y0 + btn[kind][b].y
+						&& (int)cy < y0 + btn[kind][b].y + btn[kind][b].h) {
+					// save: 0 memo, 1 ok, 2 cancel; load: 1 ok, 2 cancel
+					result = b == 1 ? 1 : (b == 2 ? 0 : 2);
+					if (kind == 1 && b == 0)
+						result = 3; // clear the memo
+				}
+			}
+		}
+	}
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+	gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
+	return result;
+}
+
+// memo typing (SDL text input, UTF-8)
+static bool memo_typing;
+static char memo_buf[60];
+
+static bool kz_handle_event(SDL_Event *e)
+{
+	if (!memo_typing)
+		return false;
+	if (e->type == SDL_TEXTINPUT) {
+		size_t len = strlen(memo_buf), add = strlen(e->text.text);
+		if (len + add < sizeof(memo_buf))
+			memcpy(memo_buf + len, e->text.text, add + 1);
+		return true;
+	}
+	if (e->type == SDL_KEYDOWN && e->key.keysym.sym == SDLK_BACKSPACE) {
+		size_t len = strlen(memo_buf);
+		while (len > 0 && (memo_buf[len - 1] & 0xc0) == 0x80)
+			len--;
+		if (len > 0)
+			memo_buf[len - 1] = 0;
+		return true;
+	}
+	return false;
+}
+
+// returns false when cancelled
+static bool memo_edit(void)
+{
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_NEW, false);
+	int x0 = (SCREEN_W - 385) / 2, y0 = (SCREEN_H - 129) / 2;
+	memo_typing = true;
+	SDL_StartTextInput();
+	bool redraw = true, done = false, ok = false;
+	while (!done) {
+		if (redraw) {
+			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+			kz_copy(0, 256, 385, 129, SURF_SLPT, x0, y0, SURF_FRONT, true);
+			label_utf8 = true;
+			draw_label(SURF_FRONT, x0 + 30, y0 + 52, memo_buf, 0xffffff);
+			label_utf8 = false;
+			gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
+			redraw = false;
+		}
+		static char shown[60];
+		if (strcmp(shown, memo_buf)) {
+			snprintf(shown, sizeof(shown), "%s", memo_buf);
+			redraw = true;
+		}
+		vm_peek();
+		vm_delay(16);
+		if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			done = true;
+		} else if (input_down(INPUT_ACTIVATE)) {
+			unsigned cx, cy;
+			cursor_get_pos(&cx, &cy);
+			input_wait_until_up(INPUT_ACTIVATE);
+			int lx = (int)cx - x0, ly = (int)cy - y0;
+			if (ly >= 90 && ly < 114) {
+				if (lx >= 22 && lx < 118) {
+					memo_buf[0] = 0;
+					redraw = true;
+				} else if (lx >= 148 && lx < 238) {
+					ok = true;
+					done = true;
+				} else if (lx >= 262 && lx < 354) {
+					done = true;
+				}
+			}
+		}
+	}
+	memo_typing = false;
+	SDL_StopTextInput();
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
+	gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
+	return ok;
 }
 
 static bool slot_confirm(const char *question)
@@ -2417,16 +2636,35 @@ static void slot_screen(bool save_mode)
 		load_cg_surface(save_mode ? "sl_save.gcc" : "sl_load.gcc", SURF_WORK);
 		sv_set(SV_DST_SURFACE, keep);
 	}
-	// SURF_WORK now has the panel at (0,0); put it over the picture at (8,8)
+	// SURF_WORK now has the panel at (8,8); put it over the picture
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
-	kz_copy(0, 0, 624, 464, SURF_WORK, PANEL_X, PANEL_Y, SURF_FRONT, true);
+	// (the picture carries its own position (8,8))
+	kz_copy(PANEL_X, PANEL_Y, 624, 464, SURF_WORK, PANEL_X, PANEL_Y, SURF_FRONT, true);
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_WORK, false);
 
 	unsigned page = 0;
+	int shown_row = -2, shown_tab = -2;
 	bool redraw = true;
 	while (true) {
-		if (redraw) {
-			slot_draw(NULL, page, save_mode);
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		int hrow = -1, htab = -1;
+		if ((int)cx >= 40 && (int)cx < 548) {
+			int r = ((int)cy - SL_ROW_TOP + 8) / ROW_PITCH;
+			if ((int)cy >= SL_ROW_TOP - 8 && r >= 0 && r <= 9)
+				hrow = r;
+		}
+		for (int t = 0; t < 5; t++) {
+			if ((int)cx >= SL_TAB_X && (int)cx < SL_TAB_X + SL_TAB_W && (int)cy >= sl_tab_y[t]
+					&& (int)cy < sl_tab_y[t] + (t < 4 ? SL_TAB_H : 60))
+				htab = t;
+		}
+		if (htab == (int)page)
+			htab = -1;
+		if (redraw || hrow != shown_row || htab != shown_tab) {
+			slot_draw(page, save_mode, hrow, htab);
+			shown_row = hrow;
+			shown_tab = htab;
 			redraw = false;
 		}
 		vm_peek();
@@ -2438,13 +2676,11 @@ static void slot_screen(bool save_mode)
 		if (!input_down(INPUT_ACTIVATE))
 			continue;
 		input_wait_until_up(INPUT_ACTIVATE);
-		unsigned cx, cy;
 		cursor_get_pos(&cx, &cy);
-		// tabs / close
 		int hit = -1;
 		for (int t = 0; t < 5; t++) {
-			if ((int)cx >= TAB_X && (int)cx < TAB_X + TAB_W && (int)cy >= PANEL_Y + tab_y[t][0]
-					&& (int)cy < PANEL_Y + tab_y[t][1])
+			if ((int)cx >= SL_TAB_X && (int)cx < SL_TAB_X + SL_TAB_W && (int)cy >= sl_tab_y[t]
+					&& (int)cy < sl_tab_y[t] + (t < 4 ? SL_TAB_H : 60))
 				hit = t;
 		}
 		if (hit == 4)
@@ -2454,18 +2690,33 @@ static void slot_screen(bool save_mode)
 			redraw = true;
 			continue;
 		}
-		if ((int)cx < ROW_X || (int)cx >= ROW_X + ROW_W)
+		if ((int)cx < 40 || (int)cx >= 548)
 			continue;
-		int row = ((int)cy - ROW_Y + 10) / ROW_PITCH;
-		if (row < 0 || row > 9 || (int)cy < ROW_Y - 10)
+		int row = ((int)cy - SL_ROW_TOP + 8) / ROW_PITCH;
+		if (row < 0 || row > 9 || (int)cy < SL_ROW_TOP - 8)
 			continue;
 		unsigned n = page * 10 + row + 1;
 		if (save_mode) {
 			redraw = true;
-			if (slot_used(n) && !slot_confirm("이 칸에 덮어쓸까요?"))
+			memo_buf[0] = 0;
+			int r;
+			while ((r = sl_dialog(0)) == 2) {
+				if (memo_edit()) {
+					// the memo typed in the window is kept for this save
+				} else {
+					memo_buf[0] = 0;
+				}
+			}
+			if (r != 1)
 				continue;
+			save_memo = memo_buf;
 			save_slot(n);
+			save_memo = NULL;
 		} else if (slot_used(n)) {
+			if (sl_dialog(2) != 1) {
+				redraw = true;
+				continue;
+			}
 			load_slot(n);
 			return;
 		}
@@ -3982,6 +4233,7 @@ static void kz_init(void)
 
 struct game game_kawarazaki = {
 	.id = GAME_KAWARAZAKIKE,
+	.handle_event = kz_handle_event,
 	.view = { SCREEN_W, SCREEN_H },
 	.surface_sizes = {
 		[0] = { 960, 960 },
