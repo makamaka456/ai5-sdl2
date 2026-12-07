@@ -123,6 +123,7 @@ add_library(main SHARED
 	${ENGINE}/kakyuusei2008_effects.c
 	${ENGINE}/kakyuusei2008_config.c
 	${ENGINE}/ini.c
+	${ENGINE}/diag.c
 	${ENGINE}/input.c
 	${ENGINE}/isaku/isaku.c
 	${ENGINE}/isaku/item_window.c

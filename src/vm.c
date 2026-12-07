@@ -35,6 +35,7 @@
 #include "backlog.h"
 #include "char.h"
 #include "debug.h"
+#include "diag.h"
 #include "game.h"
 #include "gfx.h"
 #include "input.h"
@@ -1020,6 +1021,7 @@ static void _vm_stmt_sys(void)
 	if (unlikely(!game->sys[no]))
 		VM_ERROR("System.function[%u] not implemented", no);
 
+	diag_call('S', no, &params);
 	game->sys[no](&params);
 }
 
@@ -1221,6 +1223,7 @@ void vm_stmt_util(void)
 		VM_ERROR("Invalid Util number: %u", no);
 	if (unlikely(!game->util[no]))
 		VM_ERROR("Util.function[%u] not implemented", no);
+	diag_call('U', no, &params);
 	game->util[no](&params);
 }
 
@@ -1287,6 +1290,7 @@ bool vm_exec_statement(void)
 
 
 	uint8_t op = vm_peek_byte();
+	diag_stmt(op);
 retry:
 	if (unlikely(!game->stmt_op[op])) {
 		if (op == game->vm.end_code)
@@ -1315,6 +1319,7 @@ retry:
 
 void vm_peek(void)
 {
+	diag_peek();
 	handle_events();
 	anim_execute();
 	audio_update();

@@ -710,6 +710,56 @@ static void android_error_handler(const char *msg)
 	SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AI5 오류", msg, NULL);
 }
 
+// The engine prints its warnings and notices with printf (nulib), which go
+// nowhere on Android: send stdout / stderr to logcat (tag "ai5"), line by line.
+#include <pthread.h>
+#include <unistd.h>
+static int stdio_pipe[2];
+
+static void *stdio_log_thread(void *arg)
+{
+	(void)arg;
+	char buf[1024];
+	size_t len = 0;
+	ssize_t r;
+	while ((r = read(stdio_pipe[0], buf + len, sizeof(buf) - 1 - len)) > 0) {
+		len += r;
+		buf[len] = '\0';
+		char *start = buf, *nl;
+		while ((nl = memchr(start, '\n', buf + len - start))) {
+			*nl = '\0';
+			if (*start)
+				__android_log_write(ANDROID_LOG_INFO, "ai5", start);
+			start = nl + 1;
+		}
+		len = buf + len - start;
+		memmove(buf, start, len);
+		if (len == sizeof(buf) - 1) {
+			buf[len] = '\0';
+			__android_log_write(ANDROID_LOG_INFO, "ai5", buf);
+			len = 0;
+		}
+	}
+	return NULL;
+}
+
+static void android_stdio_to_logcat(void)
+{
+	static bool done = false; // main() can run again in the same process
+	if (done)
+		return;
+	done = true;
+	setvbuf(stdout, NULL, _IOLBF, 0);
+	setvbuf(stderr, NULL, _IONBF, 0);
+	if (pipe(stdio_pipe))
+		return;
+	dup2(stdio_pipe[1], STDOUT_FILENO);
+	dup2(stdio_pipe[1], STDERR_FILENO);
+	pthread_t t;
+	if (!pthread_create(&t, NULL, stdio_log_thread, NULL))
+		pthread_detach(t);
+}
+
 // exit() runs static destructors while SDL's threads are still running,
 // which aborts the process; end it right away instead (registered last, so
 // it runs first)
@@ -722,6 +772,7 @@ static void android_quick_exit(void)
 int main(int argc, char *argv[])
 {
 #ifdef __ANDROID__
+	android_stdio_to_logcat();
 	sys_error_handler = android_error_handler;
 	atexit(android_quick_exit);
 #endif

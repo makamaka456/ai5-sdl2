@@ -42,6 +42,7 @@ sources = [
   'src/cmdline.c',
   'src/cursor.c',
   'src/debug.c',
+  'src/diag.c',
   'src/doukyuusei.c',
   'src/cp949_table.c',
   'src/doukyuusei2.c',
