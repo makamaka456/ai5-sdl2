@@ -45,8 +45,8 @@ static const struct oa_game games[] = {
 		{ "START", "STARTSP", "VIDEO", "VIDEOSP", "VIDEO_A", NULL },
 		{ { 130, 10 }, { 899, 52 }, { 982, 18 } } },
 	{ GAME_DOUKYUUSEI,
-		{ "START", "OMOIDE", "MUSIC", NULL },
-		{ { 787, 1 }, { 1726, 112 }, { 1898, 2 } } },
+		{ "START", "OMOIDE", "MUSIC", "*_Z", NULL },
+		{ { 787, 1 }, { 1726, 135 }, { 1898, 2 } } },
 	// Shuusaku: the title menu's scene viewer ("== 9" = the girl is cleared) and diaries
 	{ GAME_SHUUSAKU,
 		{ "OPEN", NULL },
