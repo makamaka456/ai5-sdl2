@@ -17,6 +17,7 @@
 #ifndef AI5_MEMORY_H
 #define AI5_MEMORY_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #include "nulib/little_endian.h"
@@ -94,8 +95,16 @@ static inline uint8_t *mem_var4(void)
 	return memory_ptr.var4;
 }
 
+// AI5_OPEN_ALL (src/openall.c): while a gallery script runs, the gallery's
+// "unlocked" flags read as 1 (the stored flags are never touched)
+extern bool openall_active;
+bool openall_forced(unsigned i);
+void openall_script(const char *mes_name);
+
 static inline uint8_t mem_get_var4(unsigned i)
 {
+	if (openall_active && openall_forced(i))
+		return 1;
 	return memory_ptr.var4[i];
 }
 

@@ -189,6 +189,7 @@ void vm_load_mes(char *name)
 	for (int i = 0; mem_name[i]; i++) {
 		mem_name[i] = toupper(mem_name[i]);
 	}
+	openall_script(mem_name);
 	struct archive_data *file = asset_mes_load(name);
 	if (!file)
 		VM_ERROR("Failed to load MES file \"%s\"", name);
@@ -1537,6 +1538,7 @@ void vm_load_mes_with_table(char *name)
 	for (int i = 0; mem_name[i]; i++) {
 		mem_name[i] = toupper(mem_name[i]);
 	}
+	openall_script(mem_name);
 	struct archive_data *file = asset_mes_load(name);
 	if (!file)
 		VM_ERROR("Failed to load MES file \"%s\"", name);

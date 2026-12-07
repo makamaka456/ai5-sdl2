@@ -69,7 +69,14 @@ final class AppSettings {
 
     // games whose engine module supports AI5_OPEN_ALL
     static boolean supportsOpenAll(String game) {
-        return game.equals("hanahebi") || game.equals("nonomura") || game.equals("kawarazakike");
+        switch (game) {
+        case "hanahebi": case "nonomura": case "kawarazakike":
+        case "isaku": case "doukyuusei2": case "doukyuusei":
+        case "aishimai": case "kakyuusei2008":
+            return true;
+        default:
+            return false;
+        }
     }
 
     // value for AI5_BACKGROUND: path + "#" + version so a new picture under

@@ -43,6 +43,12 @@
 struct a6_rect { uint16_t id, x1, y1, x2, y2; };
 
 // enabled when this var4 byte is 1 (AI5WIN.exe 0x42dba0), 0 = always
+static bool openall_on(void)
+{
+	const char *v = getenv("AI5_OPEN_ALL");
+	return !v || *v != '0';
+}
+
 static const uint16_t girl_var4[15] = {
 	0, 2560, 2561, 2562, 2563, 2564, 2572, 2565, 2566, 2567, 2568, 2569, 2570, 2571, 0
 };
@@ -79,7 +85,7 @@ static bool enabled(int id)
 	if (id < 1 || id > 14)
 		return false;
 	// test: K8_DEBUG_GIRLS_ALL=1 shows every girl
-	return !girl_var4[id] || memory_raw[0x80 + girl_var4[id]] == 1 || getenv("K8_DEBUG_GIRLS_ALL");
+	return !girl_var4[id] || memory_raw[0x80 + girl_var4[id]] == 1 || getenv("K8_DEBUG_GIRLS_ALL") || openall_on();
 }
 
 static void load_rects(void)
