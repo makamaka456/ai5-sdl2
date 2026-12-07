@@ -243,9 +243,11 @@ final class ButtonLayer {
         }
     }
 
-    // the game's own "menu" action (Android back key)
+    // the Android back key: opens the launcher settings by default (per-game setting)
     void backAction() {
-        onButton(AppSettings.backAction(game));
+        String v = AppSettings.backValue(overlay.getContext(), game);
+        if (!v.equals("none"))
+            onButton(v);
     }
 
     void buildButtons() {
@@ -407,7 +409,7 @@ final class ButtonLayer {
                 shown[i] = !stage.get(BUTTONS[i][0]).hidden;
             AppSettings.chooseVisible(a, game, shown, () -> {
                 for (int i = 0; i < BUTTONS.length; i++)
-                    stage.get(BUTTONS[i][0]).hidden = !shown[i] && !BUTTONS[i][0].equals("gear");
+                    stage.get(BUTTONS[i][0]).hidden = !shown[i];
                 buildButtons();
                 updatePanel();
             });

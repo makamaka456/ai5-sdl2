@@ -203,9 +203,26 @@ final class AppSettings {
         return out.toArray(new String[0][]);
     }
 
-    // what the Android back key does in this game
-    static String backAction(String game) {
-        return gameButtons(game)[0][0];
+    // what the Android back key does in this game: a button id ("gear" = open
+    // the launcher settings, the default), "none", or any button of the game
+    static String backValue(Context c, String game) {
+        return getStr(c, game, "back", "gear");
+    }
+
+    static String[][] backChoices(String game) {
+        ArrayList<String[]> out = new ArrayList<>();
+        out.add(new String[] { "gear", "런처 설정 열기 (⚙) — 기본" });
+        boolean rclick = false;
+        for (String[] b : gameButtons(game)) {
+            if (b[0].equals("gear") || label(BUTTON_PAD_ACTION, b[0]).equals(b[0]))
+                continue; // gear, arrows, stick
+            out.add(new String[] { b[0], vbuttonName(game, b[0]) });
+            rclick |= b[0].equals("rclick");
+        }
+        if (!rclick)
+            out.add(new String[] { "rclick", "마우스 오른쪽 클릭" });
+        out.add(new String[] { "none", "아무것도 안 함" });
+        return out.toArray(new String[0][]);
     }
 
     static String[] vbutton(String id) {
@@ -274,25 +291,21 @@ final class AppSettings {
 
     static BtnCfg btnCfg(Context c, String game, String id) {
         String v = getStr(c, game, "btn." + id, null);
-        BtnCfg b = v != null ? BtnCfg.parse(v, defaultBtn(game, id)) : defaultBtn(game, id);
-        if (id.equals("gear"))
-            b.hidden = false; // the settings button is always there
-        return b;
+        return v != null ? BtnCfg.parse(v, defaultBtn(game, id)) : defaultBtn(game, id);
     }
 
     static void saveBtn(Context c, String game, String id, BtnCfg b) {
         putStr(c, game, "btn." + id, b.serialize());
     }
 
-    // check list of the buttons to show (⚙ is always shown); `shown` is
+    // check list of the buttons to show (⚙ too: the Android back key opens the
+    // settings by default, and holding it always does); `shown` is
     // indexed like gameButtons(game)
     static void chooseVisible(Activity a, String game, boolean[] shown, Runnable done) {
         String[][] all = gameButtons(game);
         ArrayList<String> names = new ArrayList<>();
         ArrayList<Integer> idx = new ArrayList<>();
         for (int i = 0; i < all.length; i++) {
-            if (all[i][0].equals("gear"))
-                continue;
             names.add(vbuttonName(game, all[i][0]));
             idx.add(i);
         }
@@ -300,7 +313,7 @@ final class AppSettings {
         for (int k = 0; k < checked.length; k++)
             checked[k] = shown[idx.get(k)];
         new AlertDialog.Builder(a)
-                .setTitle("표시할 버튼 (⚙는 항상 표시)")
+                .setTitle("표시할 버튼")
                 .setMultiChoiceItems(names.toArray(new String[0]), checked,
                         (d, which, on) -> checked[which] = on)
                 .setPositiveButton("확인", (d, w) -> {
@@ -518,33 +531,57 @@ final class AppSettings {
         return sb.toString();
     }
 
+    private static void chooseBack(Activity a, String game, Runnable onChange) {
+        String[][] ch = backChoices(game);
+        String[] names = new String[ch.length];
+        int cur = 0;
+        String now = backValue(a, game);
+        for (int i = 0; i < ch.length; i++) {
+            names[i] = ch[i][1];
+            if (ch[i][0].equals(now))
+                cur = i;
+        }
+        new AlertDialog.Builder(a)
+                .setTitle("안드로이드 뒤로가기 키 (길게 누르면 항상 런처 설정)")
+                .setSingleChoiceItems(names, cur, (d, which) -> {
+                    putStr(a, game, "back", ch[which][0]);
+                    d.dismiss();
+                    padSettings(a, game, onChange);
+                })
+                .setNegativeButton("취소", (d, w) -> padSettings(a, game, onChange))
+                .show();
+    }
+
     // gamepad settings of a game; onChange runs after every change (the game applies it at once)
     static void padSettings(Activity a, String game, Runnable onChange) {
         int n = PAD_BUTTONS.length;
-        String[] items = new String[n + 6];
+        String[] items = new String[n + 7];
         for (int i = 0; i < n; i++)
             items[i] = PAD_BUTTONS[i][1] + "  →  " + label(padActions(game), padValue(a, game, i));
-        items[n] = "왼쪽 스틱  →  " + label(STICK_MODES, stickValue(a, game, true));
-        items[n + 1] = "오른쪽 스틱  →  " + label(STICK_MODES, stickValue(a, game, false));
-        items[n + 2] = "커서 속도  →  " + speedValue(a, game);
-        items[n + 3] = "★ 프리셋 저장";
-        items[n + 4] = "★ 프리셋 불러오기 / 지우기";
-        items[n + 5] = "기본값으로 되돌리기";
+        items[n] = "안드로이드 뒤로가기 키  →  " + label(backChoices(game), backValue(a, game));
+        items[n + 1] = "왼쪽 스틱  →  " + label(STICK_MODES, stickValue(a, game, true));
+        items[n + 2] = "오른쪽 스틱  →  " + label(STICK_MODES, stickValue(a, game, false));
+        items[n + 3] = "커서 속도  →  " + speedValue(a, game);
+        items[n + 4] = "★ 프리셋 저장";
+        items[n + 5] = "★ 프리셋 불러오기 / 지우기";
+        items[n + 6] = "기본값으로 되돌리기";
         new AlertDialog.Builder(a)
                 .setTitle("키맵핑 (게임패드) — 바로 적용")
                 .setItems(items, (d, which) -> {
                     if (which < n) {
                         chooseAction(a, game, which, onChange);
-                    } else if (which == n || which == n + 1) {
-                        chooseStick(a, game, which == n ? "pad.LEFTANALOG" : "pad.RIGHTANALOG", onChange);
-                    } else if (which == n + 2) {
-                        chooseSpeed(a, game, onChange);
+                    } else if (which == n) {
+                        chooseBack(a, game, onChange);
+                    } else if (which == n + 1 || which == n + 2) {
+                        chooseStick(a, game, which == n + 1 ? "pad.LEFTANALOG" : "pad.RIGHTANALOG", onChange);
                     } else if (which == n + 3) {
+                        chooseSpeed(a, game, onChange);
+                    } else if (which == n + 4) {
                         askName(a, "게임패드 프리셋 저장", name -> {
                             prefs(a).edit().putString("padpreset." + name, padSerialize(a, game)).apply();
                             padSettings(a, game, onChange);
                         });
-                    } else if (which == n + 4) {
+                    } else if (which == n + 5) {
                         choosePreset(a, "padpreset.", "게임패드 프리셋", v -> {
                             padDeserialize(a, game, v);
                             changed(onChange);

@@ -245,6 +245,8 @@ public class GameActivity extends SDLActivity {
         android.os.Process.killProcess(android.os.Process.myPid());
     }
 
+    private boolean backLongDone;
+
     @Override
     public void onBackPressed() {
         if (layer != null && layer.editing) {
@@ -263,8 +265,20 @@ public class GameActivity extends SDLActivity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
-            if (event.getAction() == KeyEvent.ACTION_UP)
-                onBackPressed();
+            // holding the back key always opens the launcher settings (even if
+            // ⚙ is hidden and the back key is mapped to something else)
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (event.getRepeatCount() == 0)
+                    backLongDone = false;
+                else if (!backLongDone && event.getRepeatCount() >= 3) {
+                    backLongDone = true;
+                    runOnUiThread(this::showSettings);
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP) {
+                if (!backLongDone)
+                    onBackPressed();
+                backLongDone = false;
+            }
             return true;
         }
         // a gamepad button mapped to "런처 설정 열기 (⚙)" opens the settings
