@@ -358,6 +358,9 @@ static void kakyuusei2008_register(void)
 	game_kakyuusei2008 = game_nonomura;
 	struct game *g = &game_kakyuusei2008;
 	g->id = GAME_KAKYUUSEI2008;
+	// the game is 640x400 (the original window is 640x480 with 40px black bars)
+	g->view.w = 640;
+	g->view.h = 400;
 	nonomura_init_fn = game_nonomura.init;
 	g->init = kakyuusei2008_init;
 	nonomura_update_fn = game_nonomura.update;
