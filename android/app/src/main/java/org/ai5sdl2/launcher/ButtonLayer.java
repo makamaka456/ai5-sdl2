@@ -277,6 +277,20 @@ final class ButtonLayer {
         overlay.post(this::placeButtons);
     }
 
+    // Seen on a handheld: after a dialog or the editor the buttons were laid out
+    // but not drawn until the app went to the home screen and back (the game's
+    // surface kept covering the overlay). Re-stack and redraw the overlay.
+    void refresh() {
+        overlay.bringToFront();
+        for (Button b : buttons) {
+            b.setVisibility(View.INVISIBLE);
+            b.post(() -> b.setVisibility(View.VISIBLE));
+        }
+        overlay.requestLayout();
+        overlay.invalidate();
+        overlay.postDelayed(this::placeButtons, 120);
+    }
+
     // positions are kept as fractions of the screen so they survive rotation
     void placeButtons() {
         if (overlay.getWidth() == 0 || overlay.getHeight() == 0) {
@@ -396,6 +410,7 @@ final class ButtonLayer {
         addEditPanel();
         buildButtons();
         updatePanel();
+        overlay.postDelayed(this::refresh, 100);
     }
 
     private Button barButton(String text, View.OnClickListener l) {
@@ -628,8 +643,7 @@ final class ButtonLayer {
         editPanel = null;
         stage.clear();
         buildButtons();
-        overlay.requestLayout();
-        overlay.postDelayed(this::placeButtons, 150);
+        overlay.postDelayed(this::refresh, 100);
         host.onEditEnd();
     }
 

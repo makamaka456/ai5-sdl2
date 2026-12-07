@@ -130,8 +130,12 @@ public class GameActivity extends SDLActivity {
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        if (hasFocus)
+        if (hasFocus) {
             hideSystemBars();
+            // dialogs (settings, button list) took the focus: redraw the buttons
+            if (layer != null && overlay != null)
+                overlay.postDelayed(layer::refresh, 150);
+        }
     }
 
     // ------------------------------------------------------------ buttons
