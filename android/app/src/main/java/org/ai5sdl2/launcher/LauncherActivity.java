@@ -57,6 +57,9 @@ public class LauncherActivity extends Activity {
         // Nonomura Byouin: the Korean patch (NonoKR.dll) is read by the engine
         // itself, so there is no "-korean" row
         { "nonomura",           "노노무라 병원 사람들 (野々村病院の人々)", "한글패치판·일본어판 자동 감지", "" },
+        // Kawarazaki-ke (2003, AIWIN engine, runs as AI.exe): the Korean patch
+        // is detected by the engine from the script text
+        { "kawarazakike",       "하원기가 일족 (河原崎家の一族)",    "한글패치판·일본어판 자동 감지", "" },
         { "isaku",              "유작 리뉴얼",                      "", "Isaku98.ini" },
         { "shuusaku",           "취작",                             "", "AIWINK.INI" },
         { "doukyuusei2",        "동급생2",                          "", "AI5J2K.INI" },
@@ -565,6 +568,8 @@ public class LauncherActivity extends Activity {
             warn = "AI6WIN 게임(예: 귀작)은 지원하지 않습니다.";
         else if (id.equals("hanahebi") && !hasFile(dir, "HH2D.exe"))
             warn = "꽃과뱀 폴더에는 HH2D.exe가 있어야 합니다.";
+        else if (id.equals("kawarazakike") && !hasFile(dir, "AI.exe"))
+            warn = "하원기가 일족 폴더에는 AI.exe가 있어야 합니다.";
         else if (!hasFile(dir, "AI5WIN.EXE") && !hasFile(dir, "HH2D.exe")
                 && !hasFile(dir, "AIWIN.EXE") && !hasFile(dir, "AIWINK.EXE"))
             // Shuusaku runs as AIWIN.EXE (Korean: AIWINK.EXE)

@@ -69,7 +69,7 @@ final class AppSettings {
 
     // games whose engine module supports AI5_OPEN_ALL
     static boolean supportsOpenAll(String game) {
-        return game.equals("hanahebi") || game.equals("nonomura");
+        return game.equals("hanahebi") || game.equals("nonomura") || game.equals("kawarazakike");
     }
 
     // value for AI5_BACKGROUND: path + "#" + version so a new picture under
@@ -142,6 +142,12 @@ final class AppSettings {
         // = system menu (save, load, backlog, settings, title)
         { "nonomura", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "hide|창 숨기기|||1;log|대사 기록|||1;shift|효과 빨리|||0;" + ARROWS },
+        // Kawarazaki-ke: scripts read click / Enter (0), ESC / right click (1,
+        // system menu: save, load, backlog, hide window, settings, title),
+        // Ctrl (skip), Shift (faster effects), Up / Down (choices, lists),
+        // PageUp / PageDown (backlog)
+        { "kawarazakike", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
+                + "shift|효과 빨리|left|0.25|0;" + ARROWS },
         // Aishimai: Backspace opens the backlog (PageUp/PageDown scroll it),
         // Ctrl = skip, ESC / right click = menu
         { "aishimai", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
@@ -413,6 +419,7 @@ final class AppSettings {
         { "doukyuusei", "Y=NONE;RIGHTTRIGGER=NONE" },
         { "hanahebi", "" },
         { "nonomura", "" },
+        { "kawarazakike", "" }, // common defaults fit: A Enter, B/START ESC, X Ctrl, R1 Shift
         { "kakyuusei2008", "" }, // common defaults fit: A Enter, B/START ESC, X Ctrl, Y Space (hide), L1 Backspace (backlog), R1 Shift
         { "aishimai", "" },
         // YU-NO: B / START = back, X = skip, R1 = faster effects, D-pad = menus
