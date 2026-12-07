@@ -108,6 +108,11 @@ enum {
 #define SURF_NEW    17   // transition target
 #define SURF_SAVE   18   // surface 0 while a transition draws into it
 #define SURF_ALT_PT 19   // cg_pt.gcc: Korean buttons for the scene gallery
+// surfaces the original STARTUP.MES loads once: 9 sl_pt.gcc (save/load screen
+// parts), 10 setting.gcc, 11 menu.gcc (system menu buttons + logo)
+#define SURF_SLPT   9
+#define SURF_SETTING 10
+#define SURF_MENU   11
 #define NR_ALL_SURFACES 20
 
 #define SCREEN_W 640
@@ -2682,42 +2687,96 @@ static void back_to_title(void)
 		ax[k].state = 0xff;
 }
 
+/*
+ * The original system menu (seen in Wine): the scene without the message
+ * window, the title logo at the top left (8,15) and eight picture buttons
+ * from menu.gcc, each 192x36 (top row of the sheet: save / load / history /
+ * cancel, second row: hide window / settings / title / quit). Positions:
+ * save, load, history at x=436 (y 16, 64, 112), hide, settings, title, quit
+ * at x=20 (y 292, 340, 388, 436), cancel at (436, 436). Load is grey while
+ * there is no save at all. Hover = the cyan text cell (checked: grey cell is
+ * drawn over the button at (+12,+4), 168x28).
+ */
+static const struct { int x, y; int col, row; } sm_btn[8] = {
+	{ 436, 16, 0, 0 }, { 436, 64, 1, 0 }, { 436, 112, 2, 0 }, { 436, 436, 3, 0 },
+	{ 20, 292, 0, 1 }, { 20, 340, 1, 1 }, { 20, 388, 2, 1 }, { 20, 436, 3, 1 },
+};
+// action of each button (index of the switch below)
+static const int sm_action[8] = { 0, 1, 2, 7, 3, 4, 5, 6 };
+
+static bool any_slot_used(void)
+{
+	for (unsigned n = 1; n <= NR_SLOTS; n++)
+		if (slot_used(n))
+			return true;
+	return false;
+}
+
+// state: 0 normal, 1 hover (cyan), 2 pressed (red), 3 grey
+static void sm_draw_button(int i, int state)
+{
+	int x = sm_btn[i].x, y = sm_btn[i].y;
+	kz_copy(sm_btn[i].col * 192, sm_btn[i].row * 36, 192, 36, SURF_MENU, x, y, SURF_FRONT, true);
+	if (state) {
+		// 4 states of 28 rows: group A (save/load/history/cancel) from y=72,
+		// group B (hide/settings/title/quit) from y=184
+		int base = (sm_btn[i].row ? 184 : 72) + state * 28;
+		kz_copy(sm_btn[i].col * 168, base, 168, 28, SURF_MENU, x + 12, y + 4, SURF_FRONT, true);
+	}
+}
+
 static void system_menu(void)
 {
-	static const char *items[8] = { "저장", "불러오기", "대화 기록", "대화창 숨기기",
-		"환경 설정", "타이틀로", "게임 종료", "닫기" };
 	present();
-	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_WORK, false);
-	const int bw = 170, bh = 34, gap = 12;
-	const int x0 = (SCREEN_W - (2 * bw + gap)) / 2, y0 = 120;
-	label_utf8 = true;
-	int hover = -2, chosen = -1;
+	// background: the scene without the message window
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_WORK, false);
+	kz_copy(0, 299, 367, 71, SURF_MENU, 8, 15, SURF_WORK, true);
+	bool load_ok = any_slot_used();
+	int state[8];
+	for (int i = 0; i < 8; i++)
+		state[i] = (i == 1 && !load_ok) ? 3 : 0;
+	int shown[8];
+	for (int i = 0; i < 8; i++)
+		shown[i] = -1;
+	int chosen = -1;
 	while (chosen < 0) {
 		int h = -1;
 		unsigned cx, cy;
 		cursor_get_pos(&cx, &cy);
 		for (int i = 0; i < 8; i++) {
-			int bx = x0 + (i % 2) * (bw + gap), by = y0 + (i / 2) * (bh + gap);
-			if ((int)cx >= bx && (int)cx < bx + bw && (int)cy >= by && (int)cy < by + bh)
+			if ((int)cx >= sm_btn[i].x && (int)cx < sm_btn[i].x + 192 && (int)cy >= sm_btn[i].y
+					&& (int)cy < sm_btn[i].y + 36)
 				h = i;
 		}
-		if (h != hover) {
-			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
-			for (int i = 0; i < 8; i++)
-				sel_draw_button(x0 + (i % 2) * (bw + gap), y0 + (i / 2) * (bh + gap), bw, bh,
-						i == h, items[i], 0);
-			hover = h;
+		bool changed = false;
+		for (int i = 0; i < 8; i++) {
+			int st = (i == 1 && !load_ok) ? 3 : (i == h ? 1 : 0);
+			if (st != shown[i]) {
+				if (!changed) {
+					if (shown[0] < 0)
+						kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
+					changed = true;
+				}
+				kz_copy(sm_btn[i].x, sm_btn[i].y, 192, 36, SURF_WORK, sm_btn[i].x, sm_btn[i].y,
+						SURF_FRONT, false);
+				sm_draw_button(i, st);
+				shown[i] = st;
+			}
 		}
+		if (changed)
+			gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
 		vm_peek();
 		vm_delay(16);
 		if (input_down(INPUT_CANCEL)) {
 			input_wait_until_up(INPUT_CANCEL);
 			chosen = 7;
-		} else if (hover >= 0 && input_down(INPUT_ACTIVATE)) {
+		} else if (h >= 0 && input_down(INPUT_ACTIVATE)) {
 			input_wait_until_up(INPUT_ACTIVATE);
-			chosen = hover;
+			if (!(h == 1 && !load_ok))
+				chosen = sm_action[h];
 		}
 	}
+	(void)state;
 	label_utf8 = false;
 	switch (chosen) {
 	case 0:
@@ -3906,6 +3965,10 @@ static void kz_init(void)
 	alpha_init();
 	sound_init();
 	load_cg_surface("selparts.gcc", SURF_SELPARTS);
+	// STARTUP.MES does this too; scripts started directly (tests) skip it
+	load_cg_surface("menu.gcc", SURF_MENU);
+	load_cg_surface("sl_pt.gcc", SURF_SLPT);
+	load_cg_surface("setting.gcc", SURF_SETTING);
 	gfx_set_screen_surface(SURF_FRONT);
 	text_fg = 0xffffff;
 	text_bg = 0;
