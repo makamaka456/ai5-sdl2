@@ -98,20 +98,28 @@ static inline uint8_t *mem_var4(void)
 // AI5_OPEN_ALL (src/openall.c): while a gallery script runs, the gallery's
 // "unlocked" flags read as 1 (the stored flags are never touched)
 extern bool openall_active;
-bool openall_forced(unsigned i);
+unsigned openall_forced(unsigned i);
 void openall_script(const char *mes_name);
 bool openall_enabled(void);
 
 static inline uint8_t mem_get_var4(unsigned i)
 {
-	if (openall_active && openall_forced(i))
-		return 1;
+	if (openall_active) {
+		unsigned v = openall_forced(i);
+		if (v)
+			return v;
+	}
 	return memory_ptr.var4[i];
 }
 
 static inline uint8_t mem_get_var4_packed(unsigned no)
 {
-	uint8_t flag = mem_get_var4(no/2);
+	if (openall_active) {
+		unsigned v = openall_forced(no);
+		if (v)
+			return v;
+	}
+	uint8_t flag = memory_ptr.var4[no/2];
 	if (no % 2) {
 		return flag & 0xf;
 	}
@@ -126,7 +134,7 @@ static inline void mem_set_var4(unsigned i, uint8_t v)
 static inline void mem_set_var4_packed(unsigned no, uint8_t val)
 {
 	unsigned i = no / 2;
-	uint8_t b = mem_get_var4(i);
+	uint8_t b = memory_ptr.var4[i];
 	if (no % 2) {
 		mem_set_var4(i, (b & 0xf0) | val);
 	} else {

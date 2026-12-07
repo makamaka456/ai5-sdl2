@@ -23,7 +23,8 @@
  * saves and the common flag file are never changed.
  */
 
-struct range { uint16_t first, count; };
+// val: the value the flags read as (0 = 1; some games test "== 9")
+struct range { uint16_t first, count; uint8_t val; };
 
 struct oa_game {
 	enum ai5_game_id id;
@@ -46,6 +47,10 @@ static const struct oa_game games[] = {
 	{ GAME_DOUKYUUSEI,
 		{ "START", "OMOIDE", "MUSIC", NULL },
 		{ { 787, 1 }, { 1726, 112 }, { 1898, 2 } } },
+	// Shuusaku: the title menu's scene viewer ("== 9" = the girl is cleared) and diaries
+	{ GAME_SHUUSAKU,
+		{ "OPEN", NULL },
+		{ { 120, 10, 9 }, { 301, 8 } } },
 	// YU-NO: the system menu's SP corner (CG / music) appears once 4003 is set
 	{ GAME_YUNO,
 		{ "MENU", NULL },
@@ -77,15 +82,15 @@ static bool name_match(const char *pat, const char *name)
 	return !strcmp(name, pat);
 }
 
-bool openall_forced(unsigned i)
+unsigned openall_forced(unsigned i)
 {
 	if (!cur)
-		return false;
+		return 0;
 	for (unsigned r = 0; r < ARRAY_SIZE(cur->ranges) && cur->ranges[r].count; r++) {
 		if (i >= cur->ranges[r].first && i < cur->ranges[r].first + cur->ranges[r].count)
-			return true;
+			return cur->ranges[r].val ? cur->ranges[r].val : 1;
 	}
-	return false;
+	return 0;
 }
 
 void openall_script(const char *mes_name)
