@@ -2934,6 +2934,9 @@ static void back_to_title(void)
 		audio_stop(AUDIO_CH_SE(c));
 	audio_voice_stop(0);
 	wave_on = false;
+	// the title has no message window (the script that shows it is not run again)
+	msgwin_hide();
+	msgwin_clear_text();
 	for (unsigned k = 0; k < AX_STREAMS; k++)
 		ax[k].state = 0xff;
 }
