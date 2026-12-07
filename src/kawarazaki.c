@@ -113,6 +113,7 @@ enum {
 #define SURF_SLPT   9
 #define SURF_SETTING 10
 #define SURF_MENU   11
+#define SURF_BKLOG  12   // backlog.gcc: scroll bar column, speaker icon, thumb
 #define NR_ALL_SURFACES 20
 
 #define SCREEN_W 640
@@ -1106,6 +1107,8 @@ static unsigned nr_glyphs;
 static char cur_text[512]; // UTF-8
 #define BACKLOG_MAX 100
 static char backlog[BACKLOG_MAX][512];
+static char backlog_voice[BACKLOG_MAX][24]; // voice file of the entry ("" = none)
+static char cur_voice[24];                  // voice played for the message on screen
 static unsigned backlog_count;
 
 // wipe the text (the window stays)
@@ -1329,8 +1332,11 @@ static void backlog_add(void)
 		return;
 	if (backlog_count == BACKLOG_MAX) {
 		memmove(backlog[0], backlog[1], sizeof(backlog[0]) * (BACKLOG_MAX - 1));
+		memmove(backlog_voice[0], backlog_voice[1], sizeof(backlog_voice[0]) * (BACKLOG_MAX - 1));
 		backlog_count--;
 	}
+	memcpy(backlog_voice[backlog_count], cur_voice, sizeof(cur_voice));
+	cur_voice[0] = 0;
 	memcpy(backlog[backlog_count++], cur_text, sizeof(cur_text));
 	cur_text[0] = 0;
 }
@@ -1451,49 +1457,6 @@ static int sel_text_width(const char *text)
 #define SEL_EDGE   8
 #define SEL_MAX    16
 
-static void sel_draw_button(int x, int y, int w, int h, bool hot, const char *text,
-		int colour_no)
-{
-	int mixed = ini_int("SELECT", "MIXED", 160);
-	char key[3][8];
-	for (int c = 0; c < 3; c++)
-		snprintf(key[c], sizeof(key[c]), "C%d%c", colour_no, "RGB"[c]);
-	int col[3] = { ini_int("SELECT", key[0], 0), ini_int("SELECT", key[1], 0),
-		ini_int("SELECT", key[2], 0) };
-	int tx = (hot ? 5 : 0) * SEL_TILE_W;
-	SDL_Surface *src = surf(SURF_SELPARTS), *dst = surf(SURF_FRONT);
-	for (int yy = 0; yy < h; yy++) {
-		// 9-slice: edges from the tile, the middle repeats its centre
-		int sy = yy < SEL_EDGE ? yy : (yy >= h - SEL_EDGE ? SEL_TILE_H - (h - yy) : SEL_EDGE + 1);
-		for (int xx = 0; xx < w; xx++) {
-			int sx = xx < SEL_EDGE ? xx : (xx >= w - SEL_EDGE ? SEL_TILE_W - (w - xx) : SEL_EDGE + 1);
-			uint8_t *sp = px(src, tx + sx, sy);
-			unsigned a = alpha_plane[SURF_SELPARTS][sy * src->w + tx + sx];
-			uint8_t *dp = px(dst, x + xx, y + yy);
-			if (!a)
-				continue;
-			if (sp[0] == 255 && sp[1] == 0 && sp[2] == 0) {
-				for (int c = 0; c < 3; c++)
-					dp[c] += (col[c] - dp[c]) * mixed / 255;
-			} else {
-				for (int c = 0; c < 3; c++)
-					dp[c] += ((int)sp[c] - dp[c]) * (int)a / 255;
-			}
-		}
-	}
-	gfx_text_set_colors(0, 0xffffff);
-	gfx_text_set_size(FONT_SIZE, 2);
-	int tx0 = x + (w - sel_text_width(text)) / 2;
-	const uint8_t *t = (const uint8_t*)text;
-	bool sjis = !label_utf8 && ai5_text_looks_sjis(text);
-	while (*t) {
-		bool wide;
-		int ch = label_next(&t, sjis, &wide);
-		gfx_text_draw_glyph(tx0, y + (h - FONT_SIZE) / 2 - 1, SURF_FRONT, ch);
-		tx0 += wide ? FONT_SIZE : FONT_SIZE / 2;
-	}
-	gfx_dirty(SURF_FRONT, x, y, w, h);
-}
 
 #define SEL_ROWS       4
 #define SEL_ROW_H      18
@@ -2464,7 +2427,13 @@ static void slot_draw(unsigned page, bool save_mode, int hover_row, int hover_ta
  * the window. Returns 1 = OK, 0 = cancel, 2 = edit memo.
  */
 struct dlg_btn { int x, y, w, h; };
+static int sl_dialog_text(int kind, const char *text); // text: replaces the baked-in question (load window)
 static int sl_dialog(int kind) // 0 save, 1 memo, 2 load
+{
+	return sl_dialog_text(kind, NULL);
+}
+
+static int sl_dialog_text(int kind, const char *text)
 {
 	static const struct { int sx, sy, w, h; } img[3] = {
 		{ 0, 152, 385, 104 }, { 0, 256, 385, 129 }, { 385, 156, 271, 94 } };
@@ -2476,6 +2445,16 @@ static int sl_dialog(int kind) // 0 save, 1 memo, 2 load
 	int x0 = (SCREEN_W - w) / 2, y0 = (SCREEN_H - h) / 2;
 	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_FRONT, 0, 0, SURF_NEW, false);
 	kz_copy(img[kind].sx, img[kind].sy, w, h, SURF_SLPT, x0, y0, SURF_FRONT, true);
+	if (text) {
+		// another question on the load window: black out the baked-in line, write ours
+		kz_fill(x0 + 28, y0 + 18, 216, 30, SURF_FRONT, 0x000000);
+		label_utf8 = true;
+		int tw = sel_text_width(text);
+		int tx = x0 + 136 - tw / 2, ty = y0 + 25;
+		draw_label(SURF_FRONT, tx + 1, ty + 1, text, 0x000000);
+		draw_label(SURF_FRONT, tx, ty, text, 0xffffff);
+		label_utf8 = false;
+	}
 	gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
 	int result = -1;
 	while (result < 0) {
@@ -2587,41 +2566,7 @@ static bool memo_edit(void)
 
 static bool slot_confirm(const char *question)
 {
-	label_utf8 = true;
-	kz_fill(150, 180, 340, 120, SURF_FRONT, 0x805040);
-	kz_fill(154, 184, 332, 112, SURF_FRONT, 0x181818);
-	int w = sel_text_width(question);
-	draw_label(SURF_FRONT, 320 - w / 2, 200, question, 0xffffff);
-	const int bx[2] = { 180, 340 };
-	const char *names[2] = { "확인", "취소" };
-	for (int i = 0; i < 2; i++)
-		sel_draw_button(bx[i], 245, 120, 34, false, names[i], i);
-	int hover = -1, result = -1;
-	while (result < 0) {
-		vm_peek();
-		vm_delay(16);
-		unsigned cx, cy;
-		cursor_get_pos(&cx, &cy);
-		int h = -1;
-		for (int i = 0; i < 2; i++) {
-			if ((int)cx >= bx[i] && (int)cx < bx[i] + 120 && (int)cy >= 245 && (int)cy < 279)
-				h = i;
-		}
-		if (h != hover) {
-			for (int i = 0; i < 2; i++)
-				sel_draw_button(bx[i], 245, 120, 34, i == h, names[i], i);
-			hover = h;
-		}
-		if (input_down(INPUT_CANCEL)) {
-			input_wait_until_up(INPUT_CANCEL);
-			result = 0;
-		} else if (hover >= 0 && input_down(INPUT_ACTIVATE)) {
-			input_wait_until_up(INPUT_ACTIVATE);
-			result = hover == 0;
-		}
-	}
-	label_utf8 = false;
-	return result == 1;
+	return sl_dialog_text(2, question) == 1;
 }
 
 // returns when the screen is closed or a slot was loaded
@@ -2747,63 +2692,89 @@ static void wait_any_click(void)
 	}
 }
 
-// dialogue history: newest last, 7 entries of up to two lines per page
+/*
+ * Dialogue history (original look, measured in Wine): the scene darkened to
+ * half brightness, entries 76 px apart (first one centred on y=22), text from
+ * x=32 in 18 px lines, a speaker icon at x=4 for entries that had a voice
+ * (click = hear it again), and the 44 px scroll bar of backlog.gcc on the
+ * right edge (x=596): up arrow on top, down arrow at the bottom, a silver
+ * diamond on the track that shows where we are. The newest entry is at the
+ * bottom of the first page; Up / wheel / the arrows go back in time.
+ */
+#define BL_ENTRY_TOP   14
+#define BL_PITCH       76
+#define BL_PER_PAGE    6
+#define BL_TEXT_X      32
+#define BL_BAR_X       596
+
+static void backlog_wrap(const char *text, char lines[4][512])
+{
+	for (int i = 0; i < 4; i++)
+		lines[i][0] = 0;
+	int li = 0, w = 0;
+	const uint8_t *t = (const uint8_t*)text;
+	while (*t && li < 4) {
+		const uint8_t *start = t;
+		bool wide;
+		label_next(&t, false, &wide);
+		int cw = wide ? FONT_SIZE : FONT_SIZE / 2;
+		if (w + cw > 548) {
+			li++;
+			w = 0;
+			if (li >= 4)
+				break;
+		}
+		size_t len = t - start, cur = strlen(lines[li]);
+		if (cur + len < 500) {
+			memcpy(lines[li] + cur, start, len);
+			lines[li][cur + len] = 0;
+		}
+		w += cw;
+	}
+}
+
 static void backlog_screen(void)
 {
-	if (cur_text[0] && backlog_count < BACKLOG_MAX) {
-		// the message on screen counts too
-	}
-	unsigned per_page = 7;
-	int page = 0;
-	unsigned pages = backlog_count ? (backlog_count + per_page - 1) / per_page : 1;
+	// `scroll` = how many entries newer than the bottom one are hidden
+	int total = (int)backlog_count;
+	int max_scroll = total > BL_PER_PAGE ? total - BL_PER_PAGE : 0;
+	int scroll = 0;
 	bool redraw = true;
+	// darkened scene (without the message window and the menu logo)
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_NEW, false);
+	{
+		SDL_Surface *d = surf(SURF_NEW);
+		for (int y = 0; y < SCREEN_H; y++) {
+			uint8_t *p = px(d, 0, y);
+			for (int x = 0; x < SCREEN_W * 3; x++)
+				p[x] >>= 1;
+		}
+	}
 	while (true) {
 		if (redraw) {
-			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
-			kz_fill(16, 16, 608, 448, SURF_FRONT, 0x704030);
-			kz_fill(20, 20, 600, 440, SURF_FRONT, 0x101010);
-			char title[64];
+			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_NEW, 0, 0, SURF_FRONT, false);
 			label_utf8 = true;
-			snprintf(title, sizeof(title), "대화 기록  %d / %u", page + 1, pages);
-			draw_label(SURF_FRONT, 30, 26, title, 0xffe080);
-			draw_label(SURF_FRONT, 360, 440, "클릭: 이전 · 오른쪽 클릭: 닫기", 0x909090);
-			// page 0 = the newest entries
-			for (unsigned k = 0; k < per_page; k++) {
-				int idx = (int)backlog_count - 1 - (page * per_page + k);
+			for (int k = 0; k < BL_PER_PAGE; k++) {
+				// k = 0 is the newest shown entry, at the bottom
+				int idx = total - 1 - scroll - k;
 				if (idx < 0)
 					break;
-				// oldest of the page at the top
-				unsigned slot = per_page - 1 - k;
-				const char *text = backlog[idx];
-				// wrap at 568 px into two lines
-				char line1[512], line2[512];
-				line1[0] = line2[0] = 0;
-				bool sjis = false;
-				const uint8_t *t = (const uint8_t*)text;
-				int w = 0;
-				char *out = line1;
-				while (*t) {
-					const uint8_t *start = t;
-					bool wide;
-					label_next(&t, sjis, &wide);
-					int cw = wide ? FONT_SIZE : FONT_SIZE / 2;
-					if (out == line1 && w + cw > 530) {
-						out = line2;
-						w = 0;
-					}
-					size_t len = t - start;
-					size_t cur = strlen(out);
-					if (cur + len < 500) {
-						memcpy(out + cur, start, len);
-						out[cur + len] = 0;
-					}
-					w += cw;
-				}
-				draw_label(SURF_FRONT, 30, 56 + slot * 52, line1, 0xffffff);
-				if (line2[0])
-					draw_label(SURF_FRONT, 30, 56 + slot * 52 + 20, line2, 0xffffff);
+				int slot = BL_PER_PAGE - 1 - k;
+				int top = BL_ENTRY_TOP + slot * BL_PITCH;
+				char lines[4][512];
+				backlog_wrap(backlog[idx], lines);
+				for (int l = 0; l < 4 && lines[l][0]; l++)
+					draw_label(SURF_FRONT, BL_TEXT_X, top + l * 18 - 1, lines[l], 0xffffff);
+				if (backlog_voice[idx][0])
+					kz_copy(48, 99, 19, 22, SURF_BKLOG, 4, top - 2, SURF_FRONT, true);
 			}
 			label_utf8 = false;
+			// scroll bar and the diamond
+			kz_copy(0, 0, 44, 480, SURF_BKLOG, BL_BAR_X, 0, SURF_FRONT, true);
+			int track_top = 36, track_bot = 430;
+			int ty = max_scroll ? track_bot - (track_bot - track_top) * scroll / max_scroll : track_bot;
+			kz_copy(44, 60, 20, 24, SURF_BKLOG, BL_BAR_X + 12, ty, SURF_FRONT, true);
+			gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
 			redraw = false;
 		}
 		vm_peek();
@@ -2814,111 +2785,329 @@ static void backlog_screen(void)
 		}
 		if (input_down(INPUT_UP) || input_down(INPUT_PAGE_UP)) {
 			input_wait_until_up(INPUT_UP);
-			if (page + 1 < (int)pages) { page++; redraw = true; }
+			if (scroll < max_scroll) { scroll++; redraw = true; }
 		} else if (input_down(INPUT_DOWN) || input_down(INPUT_PAGE_DOWN)) {
 			input_wait_until_up(INPUT_DOWN);
-			if (page > 0) { page--; redraw = true; }
+			if (scroll > 0) { scroll--; redraw = true; }
 		} else if (input_down(INPUT_ACTIVATE)) {
 			unsigned cx, cy;
 			cursor_get_pos(&cx, &cy);
 			input_wait_until_up(INPUT_ACTIVATE);
-			if (cy < 240) {
-				if (page + 1 < (int)pages) { page++; redraw = true; }
-			} else if (page > 0) {
-				page--;
-				redraw = true;
-			} else {
-				return;
+			if ((int)cx >= BL_BAR_X) {
+				if (cy < 56) {
+					if (scroll < max_scroll) { scroll++; redraw = true; }
+				} else if (cy >= 440) {
+					if (scroll > 0) { scroll--; redraw = true; }
+				}
+			} else if ((int)cx < 28) {
+				// the speaker icon: hear the voice again
+				for (int k = 0; k < BL_PER_PAGE; k++) {
+					int idx = total - 1 - scroll - k;
+					int top = BL_ENTRY_TOP + (BL_PER_PAGE - 1 - k) * BL_PITCH;
+					if (idx >= 0 && backlog_voice[idx][0] && (int)cy >= top - 4 && (int)cy < top + 22) {
+						audio_voice_play(backlog_voice[idx], 0);
+						break;
+					}
+				}
 			}
 		}
 	}
 }
 
-static int vol_step[3] = { 10, 10, 10 };
+/*
+ * Settings (original screen, setting.gcc 592x464 per page drawn at (24,8)):
+ * page 1 = sound (BGM / effects / voice: on / off + volume bar, male and
+ * female voices on / off) and text (skip read text on / off, auto advance
+ * on / off + speed bar); page 2 = message window colour (R, G, B bars and a
+ * transparency bar with a preview box) and screen effects on / off. Buttons
+ * below: back / next page / defaults / OK / cancel / apply.
+ * Positions were measured against the original in Wine (screen = sheet +
+ * (24,8); page 2 starts at sheet y 464): toggle plates 33x19 (on) at the
+ * listed x and 26x19 (off) 48 px to the right; bars: fill rows 20 px high
+ * under the copper line, x from 296 to 570.
+ */
+static bool mute_bgm, mute_se, mute_voice;
+
+struct kz_cfg {
+	uint8_t magic;
+	uint8_t on[3];     // BGM, effects, voice
+	uint8_t vol[3];    // 0..255
+	uint8_t man, girl; // male / female voices
+	uint8_t skip, autoon, autospd;
+	uint8_t r, g, b, mix, effect;
+};
+#define CFG_MAGIC 0x4b
+static struct kz_cfg cfg;
+
+static void cfg_defaults(struct kz_cfg *c)
+{
+	memset(c, 0, sizeof(*c));
+	c->magic = CFG_MAGIC;
+	for (int i = 0; i < 3; i++) {
+		c->on[i] = 1;
+		c->vol[i] = 255;
+	}
+	c->man = c->girl = 1;
+	c->autospd = 128;
+	c->r = c->g = c->b = 64;
+	c->mix = 64;
+	c->effect = 1;
+}
 
 static void apply_volumes(void)
 {
-	static const char *keys[3] = { "VOLBGM", "VOLEFFECT", "VOLVOICE" };
+	static const char *vkeys[3] = { "VOLBGM", "VOLEFFECT", "VOLVOICE" };
+	static const char *mkeys[3] = { "MUTEBGM", "MUTEEFFECT", "MUTEVOICE" };
 	for (int i = 0; i < 3; i++) {
-		int v = vol_step[i] * 255 / 10;
 		char buf[16];
-		snprintf(buf, sizeof(buf), "%d", v);
-		config_ini_set("SOUND", keys[i], buf);
+		snprintf(buf, sizeof(buf), "%d", cfg.vol[i]);
+		config_ini_set("SOUND", vkeys[i], buf);
+		config_ini_set("SOUND", mkeys[i], cfg.on[i] ? "0" : "1");
 	}
-	int v;
-	v = -5000 + 5000 * (vol_step[0] * 255 / 10) / 255;
+	mute_bgm = !cfg.on[0];
+	mute_se = !cfg.on[1];
+	mute_voice = !cfg.on[2];
+	int v = cfg.on[0] ? -5000 + 5000 * cfg.vol[0] / 255 : AUDIO_VOLUME_MIN;
 	audio_set_volume(AUDIO_CH_BGM, v);
-	v = -5000 + 5000 * (vol_step[1] * 255 / 10) / 255;
+	v = cfg.on[1] ? -5000 + 5000 * cfg.vol[1] / 255 : AUDIO_VOLUME_MIN;
 	for (int c = 0; c < 3; c++)
 		audio_set_volume(AUDIO_CH_SE(c), v);
-	v = -5000 + 5000 * (vol_step[2] * 255 / 10) / 255;
+	v = cfg.on[2] ? -5000 + 5000 * cfg.vol[2] / 255 : AUDIO_VOLUME_MIN;
 	audio_set_volume(AUDIO_CH_VOICE0, v);
+	// message window colour (read by msgwin_draw_frame)
+	static const char *ckeys[4] = { "BGRED", "BGGREEN", "BGBLUE", "MIXED" };
+	const uint8_t cv[4] = { cfg.r, cfg.g, cfg.b, cfg.mix };
+	for (int i = 0; i < 4; i++) {
+		char buf[16];
+		snprintf(buf, sizeof(buf), "%d", cv[i]);
+		config_ini_set("MESSAGE", ckeys[i], buf);
+	}
 }
 
 static void settings_load(void)
 {
-	uint8_t b[3];
-	if (save_read("savedata/KZCONFIG.DAT", b, 3)) {
+	cfg_defaults(&cfg);
+	struct kz_cfg tmp;
+	uint8_t old[3];
+	if (save_read("savedata/KZCFG.DAT", &tmp, sizeof(tmp)) && tmp.magic == CFG_MAGIC) {
+		cfg = tmp;
+	} else if (save_read("savedata/KZCONFIG.DAT", old, 3)) {
 		for (int i = 0; i < 3; i++)
-			vol_step[i] = min((int)b[i], 10);
+			cfg.vol[i] = min((int)old[i], 10) * 255 / 10; // earlier versions: 0..10
 	} else {
 		static const char *keys[3] = { "VOLBGM", "VOLEFFECT", "VOLVOICE" };
 		for (int i = 0; i < 3; i++)
-			vol_step[i] = (ini_int("SOUND", keys[i], 255) * 10 + 127) / 255;
+			cfg.vol[i] = min(max(ini_int("SOUND", keys[i], 255), 0), 255);
+		static const char *mkeys[3] = { "MUTEBGM", "MUTEEFFECT", "MUTEVOICE" };
+		for (int i = 0; i < 3; i++)
+			cfg.on[i] = !ini_int("SOUND", mkeys[i], 0);
+		cfg.r = ini_int("MESSAGE", "BGRED", 64);
+		cfg.g = ini_int("MESSAGE", "BGGREEN", 64);
+		cfg.b = ini_int("MESSAGE", "BGBLUE", 64);
+		cfg.mix = ini_int("MESSAGE", "MIXED", 64);
 	}
+}
+
+static void settings_store(void)
+{
+	save_write("savedata/KZCFG.DAT", &cfg, sizeof(cfg));
+}
+
+// ---- layout (screen coordinates) ----
+struct st_toggle { int page, y, on_x; uint8_t *v; bool invert; };
+struct st_bar { int page, y; uint8_t *v; int kind; }; // kind: 0 purple, 1 red, 2 green, 3 blue, 4 white
+#define ST_BAR_X0 296
+#define ST_BAR_W  274
+#define ST_BTN_Y  421
+
+static const struct { int x, w; } st_btn[6] = {
+	{ 58, 42 }, { 126, 42 }, { 195, 112 }, { 334, 66 }, { 425, 75 }, { 519, 72 } };
+static const struct { int sx, w; } st_btn_src[6] = {
+	{ 5, 42 }, { 57, 42 }, { 112, 112 }, { 240, 66 }, { 321, 75 }, { 404, 72 } };
+
+static void st_blit_strip(int sx, int w, int state, int dx, int dy)
+{
+	kz_copy(sx, 931 + 24 * state, w, 19, SURF_SETTING, dx, dy, SURF_FRONT, false);
+}
+
+static void st_draw_toggle(int on_x, int y, bool is_on, int hover)
+{
+	// the selected plate is red, the other one normal (cyan when the mouse is over it)
+	st_blit_strip(483, 33, is_on ? 2 : (hover == 0 ? 1 : 0), on_x, y);
+	st_blit_strip(519, 26, !is_on ? 2 : (hover == 1 ? 1 : 0), on_x + 48, y);
+}
+
+static void st_draw_bar(int y, int value, bool active)
+{
+	// the page picture holds the whole gradient; the original keeps it and only
+	// moves the marker, and blanks the bar while the sound is switched off
+	if (!active) {
+		kz_fill(ST_BAR_X0, y, ST_BAR_W, 20, SURF_FRONT, 0x000000);
+		return;
+	}
+	int x = ST_BAR_X0 + value * ST_BAR_W / 255;
+	kz_copy(552, 926, 20, 22, SURF_SETTING, x - 10, y - 1, SURF_FRONT, true);
 }
 
 static void settings_screen(void)
 {
-	static const char *names[3] = { "음악 음량", "효과음 음량", "음성 음량" };
-	bool redraw = true;
+	static const struct { int page, y, on_x; int field; bool inv; } toggles[] = {
+		{ 0, 79, 179, 0, false }, { 0, 127, 179, 1, false }, { 0, 175, 179, 2, false },
+		{ 0, 223, 291, 3, false }, { 0, 223, 507, 4, false },
+		{ 0, 311, 291, 5, true }, { 0, 359, 179, 6, true },
+		{ 1, 357, 206, 7, false } };
+	static const struct { int page, y, field; } bars[] = {
+		{ 0, 78, 0 }, { 0, 126, 1 }, { 0, 174, 2 }, { 0, 358, 3 },
+		{ 1, 78, 4 }, { 1, 134, 5 }, { 1, 190, 6 }, { 1, 246, 7 } };
+	struct kz_cfg work = cfg, before = cfg;
+	int page = 0, drag = -1, shown_sig = -1;
+	kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_SCREEN, 0, 0, SURF_WORK, false);
 	while (true) {
-		if (redraw) {
-			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
-			kz_fill(120, 110, 400, 260, SURF_FRONT, 0x704030);
-			kz_fill(124, 114, 392, 252, SURF_FRONT, 0x181818);
-			label_utf8 = true;
-			draw_label(SURF_FRONT, 280, 124, "환경 설정", 0xffe080);
-			for (int i = 0; i < 3; i++) {
-				int y = 170 + i * 50;
-				draw_label(SURF_FRONT, 140, y + 8, names[i], 0xffffff);
-				sel_draw_button(280, y, 36, 34, false, "-", 0);
-				sel_draw_button(460, y, 36, 34, false, "+", 0);
-				char v[8];
-				snprintf(v, sizeof(v), "%d", vol_step[i]);
-				draw_label(SURF_FRONT, 380 - (int)strlen(v) * 4, y + 8, v, 0xffffff);
-			}
-			sel_draw_button(270, 325, 100, 34, false, "닫기", 0);
-			label_utf8 = false;
-			redraw = false;
-		}
 		vm_peek();
 		vm_delay(16);
+		// (the position is read after the events were handled: a fast move+click works)
+		unsigned cx, cy;
+		cursor_get_pos(&cx, &cy);
+		int hover_btn = -1;
+		for (int i = 0; i < 6; i++)
+			if ((int)cx >= st_btn[i].x && (int)cx < st_btn[i].x + st_btn[i].w && (int)cy >= ST_BTN_Y
+					&& (int)cy < ST_BTN_Y + 19 && !((i == 0 && page == 0) || (i == 1 && page == 1)))
+				hover_btn = i;
+		int hover_tog = -1, hover_side = -1;
+		for (unsigned t = 0; t < sizeof(toggles) / sizeof(toggles[0]); t++) {
+			if (toggles[t].page != page)
+				continue;
+			if ((int)cy >= toggles[t].y && (int)cy < toggles[t].y + 19) {
+				if ((int)cx >= toggles[t].on_x && (int)cx < toggles[t].on_x + 33) {
+					hover_tog = t;
+					hover_side = 0;
+				} else if ((int)cx >= toggles[t].on_x + 48 && (int)cx < toggles[t].on_x + 74) {
+					hover_tog = t;
+					hover_side = 1;
+				}
+			}
+		}
+		// current values as an array view
+		uint8_t *f[8] = { &work.on[0], &work.on[1], &work.on[2], &work.man, &work.girl, &work.skip,
+			&work.autoon, &work.effect };
+		uint8_t *bv[8] = { &work.vol[0], &work.vol[1], &work.vol[2], &work.autospd, &work.r, &work.g,
+			&work.b, NULL };
+		uint8_t alpha_view = 255 - work.mix;
+		int sig = page * 7 + hover_btn * 131 + hover_tog * 17 + hover_side * 3;
+		for (int i = 0; i < 8; i++)
+			sig = sig * 31 + *f[i];
+		for (int i = 0; i < 7; i++)
+			sig = sig * 31 + *bv[i];
+		sig = sig * 31 + alpha_view;
+		if (sig != shown_sig) {
+			shown_sig = sig;
+			kz_copy(0, 0, SCREEN_W, SCREEN_H, SURF_WORK, 0, 0, SURF_FRONT, false);
+			kz_copy(0, 464 * page, 592, 464, SURF_SETTING, 24, 8, SURF_FRONT, false);
+			for (unsigned t = 0; t < sizeof(toggles) / sizeof(toggles[0]); t++) {
+				if (toggles[t].page != page)
+					continue;
+				bool is_on = *f[toggles[t].field] != 0;
+				if (toggles[t].inv) // skip / auto: the value is "on = 1"
+					is_on = *f[toggles[t].field] != 0;
+				st_draw_toggle(toggles[t].on_x, toggles[t].y, is_on,
+						(int)t == hover_tog ? hover_side : -1);
+			}
+			for (unsigned k = 0; k < sizeof(bars) / sizeof(bars[0]); k++) {
+				if (bars[k].page != page)
+					continue;
+				int fld = bars[k].field;
+				int val;
+				bool active = true;
+				if (fld < 3) { val = work.vol[fld]; active = work.on[fld]; }
+				else if (fld == 3) { val = work.autospd; active = work.autoon; }
+				else if (fld == 4) val = work.r;
+				else if (fld == 5) val = work.g;
+				else if (fld == 6) val = work.b;
+				else val = alpha_view;
+				st_draw_bar(bars[k].y, val, active);
+			}
+			if (page == 1) { // preview of the window colour
+				int m = work.mix;
+				uint32_t col = (((work.r * (255 - m) + 40 * m) / 255) << 16) |
+					(((work.g * (255 - m) + 40 * m) / 255) << 8) | ((work.b * (255 - m) + 40 * m) / 255);
+				kz_fill(272, 288, 326, 48, SURF_FRONT, col);
+			}
+			for (int i = 0; i < 6; i++) {
+				bool disabled = (i == 0 && page == 0) || (i == 1 && page == 1);
+				st_blit_strip(st_btn_src[i].sx, st_btn_src[i].w, disabled ? 3 : (i == hover_btn ? 1 : 0),
+						st_btn[i].x, ST_BTN_Y);
+			}
+			gfx_dirty(SURF_FRONT, 0, 0, SCREEN_W, SCREEN_H);
+		}
 		if (input_down(INPUT_CANCEL)) {
 			input_wait_until_up(INPUT_CANCEL);
 			break;
 		}
-		if (!input_down(INPUT_ACTIVATE))
+		bool down = input_down(INPUT_ACTIVATE);
+		if (!down) {
+			drag = -1;
 			continue;
-		unsigned cx, cy;
-		cursor_get_pos(&cx, &cy);
+		}
+		if (getenv("KZ_DBG_SET"))
+			NOTICE("settings click at %u,%u page %d btn %d tog %d side %d", cx, cy, page, hover_btn, hover_tog, hover_side);
+		// bars: click or drag
+		if (drag < 0) {
+			for (unsigned k = 0; k < sizeof(bars) / sizeof(bars[0]); k++)
+				if (bars[k].page == page && (int)cy >= bars[k].y - 3 && (int)cy < bars[k].y + 23 &&
+						(int)cx >= ST_BAR_X0 - 8 && (int)cx < ST_BAR_X0 + ST_BAR_W + 8)
+					drag = k;
+		}
+		if (drag >= 0) {
+			int v = ((int)cx - ST_BAR_X0) * 255 / ST_BAR_W;
+			v = v < 0 ? 0 : (v > 255 ? 255 : v);
+			int fld = bars[drag].field;
+			if (fld < 3) work.vol[fld] = v;
+			else if (fld == 3) work.autospd = v;
+			else if (fld == 4) work.r = v;
+			else if (fld == 5) work.g = v;
+			else if (fld == 6) work.b = v;
+			else work.mix = 255 - v;
+			cfg = work;
+			apply_volumes();
+			continue; // keep reading the mouse while the button is down
+		}
 		input_wait_until_up(INPUT_ACTIVATE);
-		for (int i = 0; i < 3; i++) {
-			int y = 170 + i * 50;
-			if ((int)cy >= y && (int)cy < y + 34) {
-				if ((int)cx >= 280 && (int)cx < 316 && vol_step[i] > 0)
-					vol_step[i]--;
-				else if ((int)cx >= 460 && (int)cx < 496 && vol_step[i] < 10)
-					vol_step[i]++;
+		if (hover_tog >= 0) {
+			*f[toggles[hover_tog].field] = hover_side == 0;
+			cfg = work;
+			apply_volumes();
+			continue;
+		}
+		if (hover_btn >= 0) {
+			switch (hover_btn) {
+			case 0: page = 0; break;
+			case 1: page = 1; break;
+			case 2: {
+				struct kz_cfg d;
+				cfg_defaults(&d);
+				work = d;
+				break;
+			}
+			case 3: // OK
+				cfg = work;
 				apply_volumes();
-				redraw = true;
+				settings_store();
+				return;
+			case 4: // cancel
+				cfg = before;
+				apply_volumes();
+				return;
+			case 5: // apply
+				cfg = work;
+				apply_volumes();
+				settings_store();
+				before = cfg;
+				break;
 			}
 		}
-		if ((int)cx >= 270 && (int)cx < 370 && (int)cy >= 325 && (int)cy < 359)
-			break;
 	}
-	uint8_t b[3] = { vol_step[0], vol_step[1], vol_step[2] };
-	save_write("savedata/KZCONFIG.DAT", b, 3);
+	cfg = before;
+	apply_volumes();
 }
 
 static void back_to_title(void)
@@ -3050,11 +3239,11 @@ static void system_menu(void)
 		settings_screen();
 		break;
 	case 5:
-		if (slot_confirm("타이틀로 돌아갈까요?"))
+		if (slot_confirm("타이틀로 돌아가시겠습니까?"))
 			back_to_title();
 		break;
 	case 6:
-		if (slot_confirm("게임을 끝낼까요?"))
+		if (slot_confirm("게임을 종료하시겠습니까?"))
 			sys_exit(0);
 		break;
 	}
@@ -3092,9 +3281,6 @@ static void sound_init(void)
 	se_arc[2] = open_sound_archive("effect3.AWF", 0);
 	if (!bgm_arc)
 		WARNING("bgm.AWF not found");
-	mute_bgm = ini_int("SOUND", "MUTEBGM", 0);
-	mute_se = ini_int("SOUND", "MUTEEFFECT", 0);
-	mute_voice = ini_int("SOUND", "MUTEVOICE", 0);
 	settings_load();
 	apply_volumes();
 }
@@ -3155,6 +3341,7 @@ static void stmt_load_effect(void)
 static void stmt_voice(void)
 {
 	PARAMS(params);
+	snprintf(cur_voice, sizeof(cur_voice), "%s", vm_string_param(&params, 0));
 	if (mute_voice || input_down(INPUT_CTRL))
 		return;
 	audio_voice_play(vm_string_param(&params, 0), 0);
@@ -4223,6 +4410,7 @@ static void kz_init(void)
 	load_cg_surface("menu.gcc", SURF_MENU);
 	load_cg_surface("sl_pt.gcc", SURF_SLPT);
 	load_cg_surface("setting.gcc", SURF_SETTING);
+	load_cg_surface("backlog.gcc", SURF_BKLOG);
 	gfx_set_screen_surface(SURF_FRONT);
 	text_fg = 0xffffff;
 	text_bg = 0;
@@ -4251,7 +4439,7 @@ struct game game_kawarazaki = {
 		[9] = { 656, 480 },
 		[10] = { 592, 1096 },
 		[11] = { 840, 392 },
-		[12] = { 272, 184 },
+		[12] = { 172, 480 },
 		[SURF_BACKUP] = { 640, 480 },
 		[SURF_WORK] = { 640, 480 },
 		[SURF_SELPARTS] = { 320, 68 },
