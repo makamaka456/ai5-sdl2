@@ -569,6 +569,8 @@ static void stmt_mesjmp(void)
 				mem_set_var32(i, v);
 		}
 	}
+	if (getenv("KZ_DBG_PICK"))
+		NOTICE("KZJUMP %s v113=%u", vm_string_param(&params, 0), mem_get_var4_packed(113));
 	vm_mesjmp_aiw(vm_string_param(&params, 0));
 }
 
@@ -1518,6 +1520,40 @@ static void stmt_menuexec(void)
 	vm.ip = saved_ip;
 	if (!n)
 		VM_ERROR("Menu %u has no choices", no);
+
+	// test switch KZ_DBG_PICK="a,b,c": the k-th menu of the run takes entry
+	// seq[k] (0-based, clamped; 0 after the list ends), no clicking needed
+	static int dbg_pick_k;
+	const char *pick = getenv("KZ_DBG_PICK");
+	if (pick) {
+		int want = 0, idx = 0;
+		const char *p = pick;
+		while (p && *p && idx < dbg_pick_k) {
+			p = strchr(p, ',');
+			if (p)
+				p++;
+			idx++;
+		}
+		if (p && *p && idx == dbg_pick_k)
+			want = atoi(p);
+		if (want >= (int)n)
+			want = n - 1;
+		// the same menu again and again (a loop answered with the same entry):
+		// rotate the entry so a run cannot get stuck
+		static char last_labels[SEL_MAX * 8];
+		static int rep;
+		char cur[SEL_MAX * 8] = "";
+		for (unsigned i = 0; i < n && strlen(cur) < sizeof(cur) - 10; i++)
+			strncat(cur, labels[i], 7);
+		rep = strcmp(cur, last_labels) ? 0 : rep + 1;
+		snprintf(last_labels, sizeof(last_labels), "%s", cur);
+		if (rep >= 2)
+			want = (rep - 1) % n; // independent of the list: replays are exact
+		NOTICE("KZSEL #%d menu %u n=%u pick=%d (%s)", dbg_pick_k, no, n, want, labels[want]);
+		dbg_pick_k++;
+		set_result(numbers[want]);
+		return;
+	}
 
 	present();
 	// remember the screen, lay out the buttons
