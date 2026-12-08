@@ -394,6 +394,7 @@ surfaces:
 		WARNING("Failed to load cg \"dialy.gpx\"");
 		return;
 	}
+	shuusaku_translate_cg("dialy.gpx", cg);
 	assert(cg->metrics.w <= SCHEDULE_WINDOW_W);
 	assert(cg->metrics.h <= SCHEDULE_WINDOW_H);
 	uint8_t *base = schedule.parts->pixels;

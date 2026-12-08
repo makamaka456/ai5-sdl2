@@ -74,6 +74,7 @@ sources = [
   'src/popup_menu.c',
   'src/savedata.c',
   'src/shangrlia.c',
+  'src/shuusaku/korean.c',
   'src/shuusaku/menu.c',
   'src/shuusaku/name.c',
   'src/shuusaku/schedule.c',

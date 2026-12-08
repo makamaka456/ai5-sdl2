@@ -241,6 +241,7 @@ surfaces:
 		WARNING("Failed to load cg \"propitem.gpx\"");
 		return;
 	}
+	shuusaku_translate_cg("propitem.gpx", cg);
 	assert(cg->metrics.w <= STATUS_WINDOW_W);
 	assert(cg->metrics.h <= STATUS_PARTS_H);
 	uint8_t *base = status.parts->pixels;

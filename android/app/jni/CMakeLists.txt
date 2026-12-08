@@ -134,6 +134,7 @@ add_library(main SHARED
 	${ENGINE}/popup_menu.c
 	${ENGINE}/savedata.c
 	${ENGINE}/shangrlia.c
+	${ENGINE}/shuusaku/korean.c
 	${ENGINE}/shuusaku/menu.c
 	${ENGINE}/shuusaku/name.c
 	${ENGINE}/shuusaku/schedule.c

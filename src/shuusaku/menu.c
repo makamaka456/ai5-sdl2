@@ -71,7 +71,7 @@ static void init_menu_entry(unsigned frame_y, unsigned dst_y, unsigned w, uint8_
 }
 
 static void draw_scroll_button(struct menu_data *menu, unsigned src_y, unsigned dst_y,
-		const char *ch)
+		uint32_t ch)
 {
 	const unsigned w = (menu->chunk_w + 1) * 16;
 	const unsigned sel_y = dst_y + MENU_BUTTON_H * 2;
@@ -83,13 +83,11 @@ static void draw_scroll_button(struct menu_data *menu, unsigned src_y, unsigned 
 	gfx_copy(0, dst_y, w, MENU_BUTTON_H, 5, 0, sel_y, 5);
 	// fill inside of button
 	gfx_fill(8, sel_y + 8, w - 16, MENU_BUTTON_H - 16, 5, 24);
-	// XXX: chunk_w is mult by 16, cursor_x is mult by 8 -> chunk_w = midpoint
-	mem_set_sysvar16(mes_sysvar16_text_cursor_x, menu->chunk_w);
-	mem_set_sysvar16(mes_sysvar16_text_cursor_y, dst_y + 8);
-	shuusaku_draw_text(ch);
-	mem_set_sysvar16(mes_sysvar16_text_cursor_x, menu->chunk_w);
-	mem_set_sysvar16(mes_sysvar16_text_cursor_y, dst_y + MENU_BUTTON_H * 2 + 8);
-	shuusaku_draw_text(ch);
+	// chunk_w * 8 is the midpoint (the button is chunk_w * 16 wide).
+	// Drawn by code point: the Korean patch reads script text as CP949, so
+	// Shift-JIS arrow bytes would come out as unrelated Hangul.
+	gfx_text_draw_glyph(menu->chunk_w * 8, dst_y + 8, 5, ch);
+	gfx_text_draw_glyph(menu->chunk_w * 8, dst_y + MENU_BUTTON_H * 2 + 8, 5, ch);
 }
 
 static void draw_menu_text(uint32_t body_addr, unsigned chunk_w, unsigned dst_y)
@@ -115,7 +113,7 @@ static void draw_menu(struct menu_data *menu)
 		gfx_copy(0, MENU_BG_Y, w, MENU_BUTTON_H, 5, menu->x, menu->y, 0);
 	} else {
 		// up arrow
-		draw_scroll_button(menu, MENU_BG_Y, 936, "\x81\xa3");//"▲");
+		draw_scroll_button(menu, MENU_BG_Y, 936, 0x25b2); // ▲
 		gfx_copy(0, 936, w, MENU_BUTTON_H, 5, menu->x, menu->y, 0);
 	}
 
@@ -165,7 +163,7 @@ static void draw_menu(struct menu_data *menu)
 		// down arrow
 		const unsigned y_off = MENU_MAX_H - MENU_BUTTON_H;
 		draw_scroll_button(menu, MENU_BG_Y + MENU_BUTTON_H + MENU_ENTRY_H * 4, 970,
-				"\x81\xa5");//"▼");
+				0x25bc); // ▼
 		gfx_copy(0, 970, w, MENU_BUTTON_H, 5, menu->x, menu->y + y_off, 0);
 	}
 

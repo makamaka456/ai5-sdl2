@@ -389,6 +389,7 @@ static void load_image(const char *name, unsigned i, unsigned x_off, unsigned y_
 		WARNING("Failed to load CG \"%s\"", name);
 		return;
 	}
+	shuusaku_translate_cg(name, cg);
 
 	cg->metrics.x += x_off;
 	cg->metrics.y += y_off;

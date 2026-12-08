@@ -110,6 +110,10 @@ void shuusaku_schedule_clear_plan(void);
 int shuusaku_absolute_time(unsigned day, unsigned t);
 bool shuusaku_subwindow_valid(void);
 
+// korean.c
+struct cg;
+void shuusaku_translate_cg(const char *name, struct cg *cg);
+
 // status.c
 void shuusaku_status_init(void);
 void shuusaku_status_window_toggle(void);
