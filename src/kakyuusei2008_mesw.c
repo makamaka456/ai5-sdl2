@@ -53,8 +53,8 @@
  * Util(1, n): 0 refresh the boxes, 1 show everything, 2 show / hide the
  * window, 3 / 4 show / hide the date / time-money box, 5 box position,
  * 10 / 11 refresh the boxes, 12 face picture, 20-23 wait at the end of a
- * message (0x4342d0; result in var16[18]), 30 / 31 (not used by the story
- * scripts' common path).
+ * message (0x4342d0; result in var16[18]), 30 / 31 open / close the item
+ * window (see item_select below).
  */
 
 #define OVERLAY 1
@@ -93,6 +93,8 @@ static struct {
 	uint16_t last_date, last_time, last_money, last_wd;
 } mw;
 
+static void item_draw(SDL_Surface *ov);
+static bool item_is_active(void);
 static void sel_draw_tabs(SDL_Surface *ov);
 static void sel_draw_highlight(SDL_Surface *ov);
 static bool sel_is_active(void);
@@ -252,6 +254,10 @@ static void mw_redraw(void)
 		SDL_Surface *b = draw_time_money();
 		blit_blend(b, 0, 0, 120, 128, ov, 504, y);
 		SDL_FreeSurface(b);
+		any = true;
+	}
+	if (item_is_active()) {
+		item_draw(ov);
 		any = true;
 	}
 	if (any)
@@ -1015,6 +1021,276 @@ void k8_mesw_show(bool on)
 	k8_mesw_update();
 }
 
+/*
+ * The item window, class CItemSelect (AI5WIN.exe vtables 0x47d228 / 0x47d250;
+ * setup 0x431290, result 0x431350, mouse 0x4313d0, click 0x431570, draw
+ * 0x431a70 / 0x431bc0), opened by Util(1,30,mode) through LIBLARY sub 34.
+ * 336x144 at (152,128), parts from okaipart.mmo (green is transparent).
+ * The items are the bytes var4[3041...] up to 0xff; with none the original
+ * does not open and writes nothing.
+ *   mode 0    list, EXIT only
+ *   mode 1    list to buy from (not an item you already have 15 / 1 of)
+ *   mode 2    list of your things to use (only items you have)
+ *   mode 3    only the YES / NO bar
+ *   mode 4, 5 list and OK! / NO!
+ * Result in var16[21]: modes 1 / 2 the row + 1 (also var16[13] = item,
+ * var32[9] = row) or count + 1 for EXIT; the others 1 (left button or EXIT)
+ * or 2 (right button). Without this GIVEME.MES (mode 5) loops forever.
+ */
+#define ITEM_X 152
+#define ITEM_Y 128
+#define ITEM_ROWS 3
+enum { HIT_NONE = -1, HIT_UP = 0x100, HIT_DOWN, HIT_EXIT = 0x200, HIT_LEFT, HIT_RIGHT };
+
+static struct {
+	bool active;
+	unsigned mode, count, scroll;
+	int hover, press;
+	SDL_Surface *sheet, *win;
+} item;
+
+static bool item_is_active(void)
+{
+	return item.active;
+}
+
+static uint8_t item_id(unsigned i)
+{
+	return memory_raw[0x80 + 3041 + i];
+}
+
+// AI5WIN.exe 0x431fa0: how many you have, the unit word, the price tag
+// (0xff = cannot be picked); items 1-24 from the table at 0x47b22c
+static void item_info(unsigned id, unsigned *have, unsigned *unit, unsigned *price)
+{
+	static const struct { uint16_t var; uint8_t unit, price; } tbl[24] = {
+		{287,1,5}, {316,2,2}, {317,3,5}, {318,4,9}, {319,3,14}, {288,5,0},
+		{289,5,0}, {290,5,1}, {291,5,3}, {292,5,6}, {293,0,6}, {294,0,4},
+		{295,0,7}, {296,0,8}, {297,8,9}, {298,8,10}, {299,0,11}, {300,0,12},
+		{301,0,13}, {302,0,14}, {320,8,8}, {321,8,2}, {322,6,0}, {323,7,11},
+	};
+	bool buy = item.mode == 1 || item.mode == 3 || item.mode == 4;
+	if (id >= 1 && id <= 24) {
+		*have = memory_raw[0x80 + tbl[id - 1].var];
+		*unit = tbl[id - 1].unit;
+		*price = buy && *have >= 15 ? 0xff : tbl[id - 1].price;
+	} else if (id >= 25 && id < 45) {
+		*have = memory_raw[0x80 + 390 + id];
+		*unit = *have ? 0x11 : 0x10;
+		*price = buy && *have ? 0xff : 8;
+	} else {
+		*have = 0;
+		*unit = 0x12;
+		*price = 0;
+	}
+}
+
+static bool item_can_pick(unsigned row)
+{
+	if ((item.mode != 1 && item.mode != 2) || item.scroll + row >= item.count)
+		return false;
+	unsigned have, unit, price;
+	item_info(item_id(item.scroll + row), &have, &unit, &price);
+	return price != 0xff && (item.mode != 2 || have);
+}
+
+static void item_part(int sx, int sy, int w, int h, int dx, int dy)
+{
+	piece(item.win, item.sheet, sx, sy, w, h, dx, dy);
+}
+
+static void item_invert(SDL_Surface *s, int x, int y, int w, int h)
+{
+	for (int row = y; row < y + h && row < s->h; row++) {
+		uint8_t *px = (uint8_t*)s->pixels + row * s->pitch + x * 4;
+		for (int col = 0; col < w && x + col < s->w; col++, px += 4) {
+			px[0] ^= 0xff;
+			px[1] ^= 0xff;
+			px[2] ^= 0xff;
+		}
+	}
+}
+
+static void item_draw(SDL_Surface *ov)
+{
+	if (!item.win)
+		return;
+	SDL_FillRect(item.win, NULL, SDL_MapRGBA(item.win->format, 0, 255, 0, 255));
+	if (item.mode != 3) {
+		item_part(0, 768, 336, 144, 0, 0);
+		for (unsigned r = 0; r < ITEM_ROWS; r++) {
+			int y = r * 32 + 8;
+			if (item.scroll + r >= item.count) {
+				item_part(224, 704, 288, 32, 8, y);
+				continue;
+			}
+			unsigned id = item_id(item.scroll + r), have, unit, price;
+			item_info(id, &have, &unit, &price);
+			item_part((id - 1) / 19 * 200, (id - 1) % 19 * 32, 200, 32, 8, y);
+			if (unit < 0x10) {
+				item_part(have * 32, 640, 16, 32, 208, y);
+				item_part(408 + unit * 16, 816, 16, 32, 224, y);
+			} else {
+				item_part(have * 32, 640, 32, 32, 208, y);
+			}
+			if (price != 0xff)
+				item_part(price % 11 * 56, (price / 11 + 21) * 32, 56, 32, 240, y);
+			else
+				item_part(560, 704, 56, 32, 240, y);
+			if (item.hover == (int)r && item_can_pick(r)) {
+				// a frame; its inside is green, keep what is under it
+				SDL_Rect sr = { 0, 736, 288, 32 }, dr = { 8, y, 288, 32 };
+				SDL_SetColorKey(item.sheet, SDL_TRUE,
+						SDL_MapRGB(item.sheet->format, 0, 255, 0));
+				SDL_BlitSurface(item.sheet, &sr, item.win, &dr);
+				SDL_SetColorKey(item.sheet, SDL_FALSE, 0);
+			}
+		}
+		// arrows: 336 = cannot scroll, 360 = can, 384 = pressed
+		bool up = item.scroll > 0, down = item.scroll + ITEM_ROWS < item.count;
+		item_part(!up ? 336 : item.press == HIT_UP ? 384 : 360, 768, 24, 56, 304, 8);
+		item_part(!down ? 336 : item.press == HIT_DOWN ? 384 : 360, 824, 24, 56, 304, 72);
+	}
+	if (item.mode <= 2) {
+		item_part(408, 768, 64, 24, 136, 112);
+		if (item.hover == HIT_EXIT)
+			item_invert(item.win, 136, 112, 64, 24);
+	} else {
+		item_part(336, 880, 288, 40, 8, 104);
+		if (item.mode != 3) {
+			item_part(472, item.press == HIT_LEFT ? 848 : 744, 64, 24, 56, 112);
+			item_part(536, item.press == HIT_RIGHT ? 848 : 744, 64, 24, 184, 112);
+		}
+		if (item.hover == HIT_LEFT)
+			item_invert(item.win, 56, 112, 64, 24);
+		if (item.hover == HIT_RIGHT)
+			item_invert(item.win, 184, 112, 64, 24);
+	}
+	SDL_SetColorKey(item.win, SDL_TRUE, SDL_MapRGB(item.win->format, 0, 255, 0));
+	SDL_SetSurfaceBlendMode(item.win, SDL_BLENDMODE_NONE);
+	SDL_Rect dr = { ITEM_X, ITEM_Y, 336, 144 };
+	SDL_BlitSurface(item.win, NULL, ov, &dr);
+}
+
+static int item_hit(void)
+{
+	unsigned ux, uy;
+	cursor_get_pos(&ux, &uy);
+	int x = (int)ux - ITEM_X, y = (int)uy - ITEM_Y;
+	if (item.mode != 3) {
+		if (x >= 304 && x < 328 && y >= 8 && y < 64)
+			return HIT_UP;
+		if (x >= 304 && x < 328 && y >= 72 && y < 128)
+			return HIT_DOWN;
+		if (x >= 8 && x < 296 && y >= 8 && y < 8 + ITEM_ROWS * 32)
+			return (y - 8) / 32;
+	}
+	if (y >= 112 && y < 136) {
+		if (item.mode <= 2)
+			return x >= 136 && x < 200 ? HIT_EXIT : HIT_NONE;
+		if (x >= 56 && x < 120)
+			return HIT_LEFT;
+		if (x >= 184 && x < 248)
+			return HIT_RIGHT;
+	}
+	return HIT_NONE;
+}
+
+static void item_redraw(void)
+{
+	mw.dirty = true;
+	k8_mesw_update();
+}
+
+static void item_select(unsigned mode)
+{
+	unsigned count = 0;
+	while (count < 255 && item_id(count) != 0xff)
+		count++;
+	if (!count) {
+		WARNING("kakyuusei2008: item window with an empty list (mode %u)", mode);
+		return;
+	}
+	mw_init();
+	if (!item.sheet)
+		item.sheet = cg_surface("okaipart.mmo");
+	if (!item.win)
+		item.win = SDL_CreateRGBSurfaceWithFormat(0, 336, 144, 32, SDL_PIXELFORMAT_RGBA32);
+	if (!item.sheet || !item.win)
+		return;
+	item.mode = mode;
+	item.count = count;
+	item.scroll = min((unsigned)mem_get_var16(16), count > ITEM_ROWS ? count - ITEM_ROWS : 0);
+	item.hover = HIT_NONE;
+	item.press = HIT_NONE;
+	item.active = true;
+	if (getenv("K8_DEBUG_MES"))
+		NOTICE("item window: mode %u, %u items", mode, count);
+
+	int picked = HIT_NONE;
+	item_redraw();
+	input_wait_until_up(INPUT_ACTIVATE);
+	input_wait_until_up(INPUT_CANCEL);
+	while (picked == HIT_NONE) {
+		int h = item_hit();
+		if (h != item.hover) {
+			item.hover = h;
+			mw.dirty = true;
+		}
+		if (input_down(INPUT_ACTIVATE)) {
+			input_wait_until_up(INPUT_ACTIVATE);
+			h = item_hit();
+			if (h == HIT_UP && item.scroll > 0) {
+				item.scroll--;
+			} else if (h == HIT_DOWN && item.scroll + ITEM_ROWS < count) {
+				item.scroll++;
+			} else if (h >= 0 && h < ITEM_ROWS ? item_can_pick(h)
+					: h == HIT_EXIT || h == HIT_LEFT || h == HIT_RIGHT) {
+				picked = h;
+			}
+			if (h != HIT_NONE) {
+				item.press = h;
+				item_redraw();
+				vm_peek();
+				vm_delay(80);
+				item.press = HIT_NONE;
+				mw.dirty = true;
+			}
+		} else if (input_down(INPUT_CANCEL)) {
+			input_wait_until_up(INPUT_CANCEL);
+			item.active = false;
+			system_menu();
+			item.active = true;
+			mw.dirty = true;
+		}
+		k8_mesw_update();
+		vm_peek();
+		vm_delay(16);
+	}
+	item.active = false;
+	item_redraw();
+
+	// AI5WIN.exe 0x431350
+	unsigned result;
+	if (mode == 1 || mode == 2) {
+		if (picked == HIT_EXIT) {
+			result = count + 1;
+			mem_set_var16(13, 0);
+		} else {
+			unsigned row = item.scroll + picked;
+			result = row + 1;
+			mem_set_var16(13, item_id(row));
+			mem_set_var32(9, row);
+		}
+		mem_set_var16(16, item.scroll);
+	} else {
+		result = picked == HIT_RIGHT ? 2 : 1;
+	}
+	mem_set_var16(21, result);
+	if (getenv("K8_DEBUG_MES"))
+		NOTICE("item window mode %u -> %u", mode, result);
+}
+
 static const char *str_param(struct param_list *params, unsigned i)
 {
 	if (i < params->nr_params && params->params[i].type == MES_PARAM_STRING)
@@ -1069,10 +1345,11 @@ void k8_util_mesw(struct param_list *params)
 		new_page();
 		break;
 	case 30:
+		// AI5WIN.exe 0x4342d0 mode 2 (LIBLARY sub 34): the item window
+		item_select(params->nr_params > 2 ? vm_expr_param(params, 2) : 0);
+		break;
 	case 31:
-		// AI5WIN.exe 0x4342d0 mode 2: the scripts (LIBLARY sub 34 / 35) enter and
-		// leave a second kind of list window (class CNormalSelect) around some
-		// messages; what it shows was not found, so it is left out
+		// LIBLARY sub 35: takes the window away; ours is already closed
 		break;
 	default:
 		WARNING("kakyuusei2008: Util(1,%u) not implemented", op);
