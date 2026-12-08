@@ -10,8 +10,8 @@ android {
         applicationId 'org.ai5sdl2.launcher'
         minSdk 21
         targetSdk 35
-        versionCode 18
-        versionName '1.6.1'
+        versionCode 19
+        versionName '1.6.2'
         ndk {
             abiFilters 'arm64-v8a', 'armeabi-v7a', 'x86_64'
         }
