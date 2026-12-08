@@ -41,8 +41,6 @@
  * Result: var16[21] = button (1 = load), var16[18] = slot (0..5) for a load.
  */
 
-bool k8_take_title_only_date(void);
-
 #define SRC_BG   1
 #define SRC_MENU 9
 #define SCREEN   0
@@ -282,11 +280,6 @@ void k8_title_menu(struct param_list *params)
 	for (unsigned i = 2560; i <= 2572; i++) {
 		if (mem_get_var4(i))
 			title.cleared = true;
-	}
-	if (k8_take_title_only_date()) {
-		// see kakyuusei2008.c: slot 1 has no save after all
-		for (unsigned i = 0; i < 3; i++)
-			mem_set_sysvar16(150 + i, 0);
 	}
 	load_mmo("LOGOBKC.mmo", SRC_BG);
 	load_mmo("menu.mmo", SRC_MENU);
