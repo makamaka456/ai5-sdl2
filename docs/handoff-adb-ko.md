@@ -196,6 +196,15 @@ adb logcat -c ; adb logcat -v time > logcat.txt    # 엔진 기록(SDL/엔진 WA
 - 확인: 저장 1개(공략 표시 없음) + 설정 켜짐 → 단추 5개, 여자아이 13명, CG 목록·추억 1~9. 설정 꺼짐 → 단추 3개.
 - 이 게임기의 하급생은 설정이 `꺼짐`으로 저장돼 있었음(기본값은 켜짐). 시험 뒤 `꺼짐`으로 되돌림.
 
+## 애자매 H씬 음성이 안 나오던 문제 — 해결 (2026-12-08)
+
+원인이 두 가지였다.
+
+1. 게임 폴더의 `Voice.arc`(65,536바이트)·`Music.arc`(131,072바이트)가 잘려 있었다(CD 파일의 앞부분과 같음). CD의 `VOICE.ARC`(58,731,852바이트, 2,525개)·`MUSIC.ARC`(85,521,962바이트)를 게임 폴더에 복사해야 한다. **기기마다 필요.**
+2. 음성은 이름만 WAV이고 내용은 MP3다(RIFF 형식 0x55). `VOICE.ARC` 2,525개와 `VOICESUB.ARC` 16개 모두 그렇다. SDL_mixer의 WAV 읽기가 거부해 `audio_sdl_mixer.c: Failed to decode audio file on channel 4`가 남았다. `channel_play`에서 MP3 부분만 꺼내 넘기도록 고쳤다(16a1aac).
+
+확인: 게임기(Retroid Pocket G2)에 파일 복사 + 16a1aac APK 설치 후 사용자가 "잘 된다"고 확인.
+
 ## 코드 위치 요약
 | 무엇 | 파일 |
 |---|---|
