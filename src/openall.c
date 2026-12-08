@@ -35,8 +35,10 @@ struct oa_game {
 };
 
 static const struct oa_game games[] = {
+	// "40" = the hero's room: its computer menu lists the special scenes
+	// (SPECIAL) only once one of them has been seen
 	{ GAME_DOUKYUUSEI2,
-		{ "START1", "GIRL", "SPECIAL", "MUSIC", NULL },
+		{ "START1", "GIRL", "SPECIAL", "MUSIC", "40", NULL },
 		{ { 1876, 33 }, { 1978, 22 }, { 2001, 6 } } },
 	{ GAME_AI_SHIMAI,
 		{ "SI_00", "SI_00C", "SI_00D", "CG_MODE", "MUSIC_MODE", NULL },
