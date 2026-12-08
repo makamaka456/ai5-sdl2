@@ -15,10 +15,12 @@
  */
 
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <SDL_mixer.h>
 
 #include "nulib.h"
+#include "nulib/little_endian.h"
 #include "ai5/arc.h"
 
 #include "asset.h"
@@ -98,12 +100,43 @@ static int get_linear_volume(int vol)
 	return linear_volume;
 }
 
+// Some voice files (Ai Shimai) are MP3 frames in a RIFF/WAVE wrapper (format
+// 0x55), which SDL_mixer's WAV loader rejects. Return the bare frames so that
+// they are decoded as MP3, or NULL for any other file.
+static const uint8_t *wav_mp3_frames(const uint8_t *d, size_t size, size_t *size_out)
+{
+	if (size < 12 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4))
+		return NULL;
+	bool mp3 = false;
+	for (size_t p = 12; p + 8 <= size;) {
+		size_t len = le_get32(d, p + 4);
+		if (len > size - p - 8)
+			len = size - p - 8;
+		if (!memcmp(d + p, "fmt ", 4) && len >= 2) {
+			mp3 = le_get16(d, p + 8) == 0x55;
+		} else if (!memcmp(d + p, "data", 4)) {
+			*size_out = len;
+			return mp3 ? d + p + 8 : NULL;
+		}
+		p += 8 + len + (len & 1);
+	}
+	return NULL;
+}
+
 static void channel_play(struct channel *ch, struct archive_data *file, bool check_playing)
 {
 	if (check_playing && ch->file_name && !strcmp(ch->file_name, file->name))
 		return;
 	channel_stop(ch);
-	ch->chunk = Mix_LoadWAV_RW(SDL_RWFromConstMem(file->data, file->size), 1);
+	const uint8_t *data = file->data;
+	size_t size = file->size;
+	size_t mp3_size;
+	const uint8_t *mp3 = wav_mp3_frames(data, size, &mp3_size);
+	if (mp3) {
+		data = mp3;
+		size = mp3_size;
+	}
+	ch->chunk = Mix_LoadWAV_RW(SDL_RWFromConstMem(data, size), 1);
 	if (!ch->chunk) {
 		WARNING("Failed to decode audio file on channel %u: \"%s\"", ch->id, file->name);
 		return;
