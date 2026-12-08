@@ -56,6 +56,13 @@ final class ButtonLayer {
         this.game = game;
         this.host = host;
         this.BUTTONS = AppSettings.gameButtons(game);
+        // The game is drawn on a SurfaceView behind the window. Android tells the
+        // compositor which parts of the window are empty, and works that out only
+        // on a layout pass. The buttons are moved afterwards (setX/setY), so the
+        // whole window was treated as empty and no button showed on screen until
+        // something caused another layout. A layer that counts as drawing keeps
+        // its whole area out of the empty region.
+        overlay.setWillNotDraw(false);
         overlay.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot)
                 v.post(this::placeButtons);
@@ -574,9 +581,14 @@ final class ButtonLayer {
             }
         }
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) editPanel.getLayoutParams();
-        lp.gravity = (low ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
-        lp.topMargin = low ? dp(60) : 0;
-        lp.bottomMargin = low ? 0 : dp(8);
+        // with nothing selected the panel is only a hint: keep it in the middle,
+        // away from the buttons at the edges
+        if (selected == null)
+            lp.gravity = Gravity.CENTER;
+        else
+            lp.gravity = (low ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
+        lp.topMargin = selected != null && low ? dp(60) : 0;
+        lp.bottomMargin = selected != null && !low ? dp(8) : 0;
         editPanel.setLayoutParams(lp);
         // the panel and the bar stay below the buttons
         for (Button b : buttons)
