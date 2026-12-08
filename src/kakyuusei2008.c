@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <SDL.h>
+
 #include "nulib.h"
 #include "nulib/little_endian.h"
 #include "ai5/mes.h"
@@ -248,6 +250,37 @@ static void (*nonomura_savedata_fn)(struct param_list *params);
  * "_X" -> var32[X - 'A']. The title uses "HTE": var16[7] = month*100+day,
  * var16[19] = hour*100+minute, var16[4] = weekday of the in-game clock.
  */
+/*
+ * AI5_OPEN_ALL: OPEN.MES goes straight to the name entry when no save slot has
+ * a date, so the title (and with it the galleries) cannot be reached on a new
+ * install. In that case slot 1 reports a date to OPEN.MES only; the title menu
+ * takes it back before drawing, which leaves the original layout of "cleared,
+ * no saves": new game, girls, music.
+ */
+static bool k8_title_only_date;
+
+static bool k8_no_saves(void)
+{
+	uint8_t *buf = xcalloc(1, FLAG_SIZE);
+	bool none = true;
+	for (unsigned slot = 0; slot < 6 && none; slot++) {
+		memset(buf, 0, FLAG_SIZE);
+		nonomura_read_save_file("FLAG%02u", slot, buf, FLAG_SIZE);
+		// an empty slot is all zero or was written by FLAGINI.MES
+		none = !buf[0] || !memcmp(buf, "flagini.mes", 11);
+	}
+	free(buf);
+	return none;
+}
+
+// true once if the title has to forget the date given to OPEN.MES
+bool k8_take_title_only_date(void)
+{
+	bool r = k8_title_only_date;
+	k8_title_only_date = false;
+	return r;
+}
+
 static void kakyuusei2008_savedata(struct param_list *params)
 {
 	if (vm_expr_param(params, 0) != 13) {
@@ -259,12 +292,18 @@ static void kakyuusei2008_savedata(struct param_list *params)
 		? params->params[2].str : "";
 	uint8_t *buf = xcalloc(1, FLAG_SIZE);
 	nonomura_read_save_file("FLAG%02u", slot, buf, FLAG_SIZE);
+	bool fake = slot == 0 && openall_enabled()
+		&& !SDL_strncasecmp(mem_mes_name(), "open.mes", 8) && k8_no_saves();
+	if (fake)
+		k8_title_only_date = true;
 	for (; *s; s++) {
 		if (*s == '_' && s[1] >= 'A' && s[1] <= 'Z') {
 			s++;
 			mem_set_var32(*s - 'A', le_get32(buf, VAR32_OFF + (*s - 'A') * 4));
 		} else if (*s >= 'A' && *s <= 'Z') {
-			mem_set_var16(*s - 'A', le_get16(buf, VAR16_OFF + (*s - 'A') * 2));
+			// 101 = January 1st: any non-zero date will do
+			mem_set_var16(*s - 'A', fake ? 101
+					: le_get16(buf, VAR16_OFF + (*s - 'A') * 2));
 		} else {
 			break;
 		}

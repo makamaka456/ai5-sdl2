@@ -35,11 +35,13 @@
  * Buttons (data.arc menu*.a6): 1 continue, 2 new game, 3 change the name,
  * 4 girls, 5 music. Which set is shown depends on
  *   saves:   a save slot has a date (System.var16[150 + 3*slot] != 0)
- *   cleared: var4[2560..2572] has a non-zero byte
+ *   cleared: var4[2560..2572] has a non-zero byte, or AI5_OPEN_ALL is on
  * "Continue" switches to the slot list (menu6.a6, six slots); right click
  * goes back.
  * Result: var16[21] = button (1 = load), var16[18] = slot (0..5) for a load.
  */
+
+bool k8_take_title_only_date(void);
 
 #define SRC_BG   1
 #define SRC_MENU 9
@@ -275,9 +277,16 @@ static void move_hover(int dir)
 void k8_title_menu(struct param_list *params)
 {
 	memset(&title, 0, sizeof(title));
+	// the launcher setting shows the gallery buttons; no flag is written
+	title.cleared = openall_enabled();
 	for (unsigned i = 2560; i <= 2572; i++) {
 		if (mem_get_var4(i))
 			title.cleared = true;
+	}
+	if (k8_take_title_only_date()) {
+		// see kakyuusei2008.c: slot 1 has no save after all
+		for (unsigned i = 0; i < 3; i++)
+			mem_set_sysvar16(150 + i, 0);
 	}
 	load_mmo("LOGOBKC.mmo", SRC_BG);
 	load_mmo("menu.mmo", SRC_MENU);
