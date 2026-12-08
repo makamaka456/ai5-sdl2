@@ -488,7 +488,13 @@ void schedule_window_update(void)
 	if (sched_in_screen) {
 		SDL_Surface *o = gfx_get_overlay(SCHED_OVERLAY);
 		SDL_Rect r = sched_screen_rect();
-		SDL_CALL(SDL_BlitScaled, schedule.display, NULL, o, &r);
+		// smooth shrinking: nearest-neighbour (SDL_BlitScaled) drops the
+		// one pixel wide strokes of the labels
+		SDL_Surface *tmp = SDL_ConvertSurface(schedule.display, o->format, 0);
+		if (tmp) {
+			SDL_CALL(SDL_SoftStretchLinear, tmp, NULL, o, &r);
+			SDL_FreeSurface(tmp);
+		}
 		gfx_screen_dirty();
 		return;
 	}
