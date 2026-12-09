@@ -1356,6 +1356,37 @@ static void doukyuusei_init(void)
 	audio_set_volume(AUDIO_CH_VOICE0, -500);
 }
 
+void dk1_kr_picture(const char *name, unsigned dst);
+
+// System.load_image, then the Korean patch-ups of the mini map pictures
+static void doukyuusei_load_image(struct param_list *params)
+{
+	sys_load_image(params);
+	if (params->nr_params > 0 && params->params[0].type == MES_PARAM_STRING)
+		dk1_kr_picture(params->params[0].str, mem_get_sysvar16(mes_sysvar16_dst_surface));
+}
+
+// test: DK1_DEBUG_PICDUMP="smp_sp.g16:9:/tmp/out.bmp" loads that picture into the
+// surface like the script does (so the Korean patches apply), saves the
+// surface as a BMP file and ends the game
+static void doukyuusei_update(void)
+{
+	const char *dump = getenv("DK1_DEBUG_PICDUMP");
+	if (!dump)
+		return;
+	char name[64], path[256];
+	unsigned surf;
+	if (sscanf(dump, "%63[^:]:%u:%255s", name, &surf, path) == 3) {
+		struct param_list params = { .nr_params = 1 };
+		params.params[0].type = MES_PARAM_STRING;
+		snprintf(params.params[0].str, sizeof(params.params[0].str), "%s", name);
+		mem_set_sysvar16(mes_sysvar16_dst_surface, surf);
+		doukyuusei_load_image(&params);
+		SDL_SaveBMP(gfx_get_surface(surf), path);
+	}
+	exit(0);
+}
+
 static void doukyuusei_draw_text(const char *text)
 {
 	if (vm_flag_is_on(FLAG_STRLEN)) {
@@ -1388,6 +1419,7 @@ struct game game_doukyuusei = {
 	.mem_init = doukyuusei_mem_init,
 	.mem_restore = doukyuusei_mem_restore,
 	.init = doukyuusei_init,
+	.update = doukyuusei_update,
 	.draw_text_zen = doukyuusei_draw_text,
 	.draw_text_han = doukyuusei_draw_text,
 	.vm = VM_AI5,
@@ -1409,7 +1441,7 @@ struct game game_doukyuusei = {
 		[5]  = doukyuusei_audio,
 		[6]  = doukyuusei_voice,
 		[7]  = sys_load_file,
-		[8]  = sys_load_image,
+		[8]  = doukyuusei_load_image,
 		[9]  = doukyuusei_display,
 		[10] = doukyuusei_graphics,
 		[11] = doukyuusei_wait,
