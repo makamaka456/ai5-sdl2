@@ -32,13 +32,48 @@ final class AppSettings {
     // Settings are kept per game ("g.<game>.<key>"); a game without its own
     // value uses the older launcher-wide value, then the default.
 
+    // True while the game is held upright (portrait). The virtual buttons and
+    // the gamepad mapping are kept apart for the two ways of holding the phone
+    // ("g.<game>.p.btn.*", "g.<game>.p.pad.*"): the buttons go under the picture
+    // in portrait. Set by GameActivity (the launcher itself is always landscape).
+    static volatile boolean portrait = false;
+
+    private static boolean orientationKey(String key) {
+        return key.startsWith("btn.") || key.startsWith("pad.");
+    }
+
     static String gk(String game, String key) {
+        if (portrait && orientationKey(key))
+            return "g." + game + ".p." + key;
         return "g." + game + "." + key;
+    }
+
+    // the landscape key (a portrait pad setting falls back to it until changed)
+    static String gkLandscape(String game, String key) {
+        return "g." + game + "." + key;
+    }
+
+    // height / width of the game picture (the engine tells it in AI5_VIEW, "640x400")
+    static float gameAspect() {
+        try {
+            String v = android.system.Os.getenv("AI5_VIEW");
+            if (v != null) {
+                String[] f = v.split("x");
+                float w = Float.parseFloat(f[0]), h = Float.parseFloat(f[1]);
+                if (w > 0 && h > 0)
+                    return h / w;
+            }
+        } catch (Exception e) {
+            // use 4:3
+        }
+        return 0.75f;
     }
 
     static String getStr(Context c, String game, String key, String def) {
         SharedPreferences p = prefs(c);
         String v = p.getString(gk(game, key), null);
+        if (v == null && portrait && key.startsWith("pad."))
+            v = p.getString(gkLandscape(game, key), null);
         return v != null ? v : p.getString(key, def);
     }
 
@@ -46,7 +81,7 @@ final class AppSettings {
         prefs(c).edit().putString(gk(game, key), value).commit();
     }
 
-    // screen: true = 16:9 (fill the screen), false = 4:3 (original ratio)
+    // screen: true = fill the screen ("꽉 채우기"), false = the game's own ratio ("원본 비율")
     static boolean stretch(Context c, String game) {
         SharedPreferences p = prefs(c);
         if (p.contains(gk(game, "stretch")))
@@ -467,7 +502,10 @@ final class AppSettings {
 
     static String padValue(Context c, String game, int i) {
         // per game only: the old launcher-wide value used ESC for every menu
-        String v = prefs(c).getString(gk(game, "pad." + PAD_BUTTONS[i][0]), null);
+        SharedPreferences p = prefs(c);
+        String v = p.getString(gk(game, "pad." + PAD_BUTTONS[i][0]), null);
+        if (v == null && portrait)
+            v = p.getString(gkLandscape(game, "pad." + PAD_BUTTONS[i][0]), null);
         return v != null ? v : padDefault(game, i);
     }
 

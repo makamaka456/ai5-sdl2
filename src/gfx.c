@@ -85,7 +85,17 @@ bool gfx_confirm_quit(void)
 
 struct gfx gfx = {0};
 struct gfx_view gfx_view = { 640, 400 };
-static bool gfx_stretch = false;
+/*
+ * How the picture fits the window (Android launcher):
+ *  GM_LOGICAL  the game's own aspect ratio, centered (SDL logical size)
+ *  GM_STRETCH  fills the whole window ignoring the ratio (AI5_STRETCH=1)
+ *  GM_TOP      portrait window: the game's own ratio, as wide as the window
+ *              and at its very top (the launcher draws its buttons below);
+ *              it overrides AI5_STRETCH, which would only stretch the picture
+ */
+enum gfx_mode { GM_LOGICAL, GM_STRETCH, GM_TOP };
+static enum gfx_mode gfx_mode = GM_LOGICAL;
+static enum gfx_mode gfx_mode_wanted(void);
 static void gfx_update_stretch(void);
 static bool env_flag(const char *name);
 
@@ -387,9 +397,14 @@ void gfx_init(const char *name)
 	SDL_CALL(SDL_SetRenderDrawColor, gfx.renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
 	// AI5_STRETCH=1 (Android option): fill the whole screen, ignoring the
 	// aspect ratio. Otherwise the picture keeps its aspect ratio.
-	gfx_stretch = env_flag("AI5_STRETCH");
-	if (!gfx_stretch)
+	gfx_mode = gfx_mode_wanted();
+	if (gfx_mode == GM_LOGICAL)
 		SDL_CALL(SDL_RenderSetLogicalSize, gfx.renderer, gfx_view.w, gfx_view.h);
+	{
+		char view[32];
+		snprintf(view, sizeof(view), "%dx%d", gfx_view.w, gfx_view.h);
+		setenv("AI5_VIEW", view, 1); // the launcher places its buttons by this
+	}
 	gfx_update_stretch();
 	gfx_init_window();
 	atexit(gfx_fini);
@@ -401,33 +416,72 @@ static bool env_flag(const char *name)
 	return v && atoi(v) != 0;
 }
 
-/*
- * Display mode (Android): AI5_STRETCH=1 fills the screen ignoring the aspect
- * ratio; both it and AI5_BACKGROUND (a PNG drawn behind the game over the
- * whole screen) may change while the game runs, so they are checked here.
- */
-static void gfx_update_stretch(void)
+// a window taller than wide (the phone held upright)
+static bool gfx_window_is_portrait(void)
 {
-	bool stretch = env_flag("AI5_STRETCH");
-	if (stretch != gfx_stretch) {
-		gfx_stretch = stretch;
-		if (stretch) {
-			SDL_RenderSetLogicalSize(gfx.renderer, 0, 0);
-		} else {
-			SDL_RenderSetScale(gfx.renderer, 1.f, 1.f);
-			SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
-		}
-	}
-	if (!gfx_stretch)
-		return;
 	int w, h;
 	if (SDL_GetRendererOutputSize(gfx.renderer, &w, &h) || w <= 0 || h <= 0)
+		return false;
+	return h > w;
+}
+
+static enum gfx_mode gfx_mode_wanted(void)
+{
+	if (gfx_window_is_portrait())
+		return GM_TOP;
+	return env_flag("AI5_STRETCH") ? GM_STRETCH : GM_LOGICAL;
+}
+
+// the scale of the modes that do not use SDL's logical size, from the output size
+static void gfx_apply_scale(void)
+{
+	int w, h;
+	if (gfx_mode == GM_LOGICAL
+			|| SDL_GetRendererOutputSize(gfx.renderer, &w, &h) || w <= 0 || h <= 0)
 		return;
-	float sx = (float)w / gfx_view.w, sy = (float)h / gfx_view.h;
+	float sx = (float)w / gfx_view.w;
+	float sy = gfx_mode == GM_TOP ? sx : (float)h / gfx_view.h;
+	if (getenv("AI5_DEBUG_DISPLAY")) {
+		static int lw, lh;
+		if (lw != w || lh != h)
+			NOTICE("display: output %dx%d mode %d scale %.3f", w, h, gfx_mode, sx);
+		lw = w; lh = h;
+	}
 	float cx, cy;
 	SDL_RenderGetScale(gfx.renderer, &cx, &cy);
 	if (cx != sx || cy != sy)
 		SDL_RenderSetScale(gfx.renderer, sx, sy);
+	if (gfx_mode == GM_TOP) {
+		// only the picture's own area is the drawing area (a copy without a
+		// destination fills it), the rest of the window stays as cleared
+		// (the viewport is in the scaled coordinates)
+		SDL_Rect vp = { 0, 0, gfx_view.w, gfx_view.h };
+		SDL_Rect cur;
+		SDL_RenderGetViewport(gfx.renderer, &cur);
+		if (cur.x != vp.x || cur.y != vp.y || cur.w != vp.w || cur.h != vp.h)
+			SDL_RenderSetViewport(gfx.renderer, &vp);
+	}
+}
+
+/*
+ * Display mode (Android): AI5_STRETCH=1 fills the screen ignoring the aspect
+ * ratio, and a portrait window puts the picture at its top; both it and
+ * AI5_BACKGROUND (a PNG drawn behind the game over the whole screen) may
+ * change while the game runs, so they are checked here.
+ */
+static void gfx_update_stretch(void)
+{
+	enum gfx_mode mode = gfx_mode_wanted();
+	if (mode != gfx_mode) {
+		gfx_mode = mode;
+		SDL_RenderSetScale(gfx.renderer, 1.f, 1.f);
+		SDL_RenderSetViewport(gfx.renderer, NULL);
+		if (mode == GM_LOGICAL)
+			SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+		else
+			SDL_RenderSetLogicalSize(gfx.renderer, 0, 0);
+	}
+	gfx_apply_scale();
 }
 
 static SDL_Texture *bg_texture = NULL;
@@ -477,7 +531,10 @@ void gfx_check_display_env(void)
 	static char last[1100] = "";
 	char now[1100];
 	const char *st = getenv("AI5_STRETCH"), *bg = getenv("AI5_BACKGROUND");
-	snprintf(now, sizeof(now), "%s|%s", st ? st : "", bg ? bg : "");
+	int ow = 0, oh = 0;
+	if (gfx.renderer)
+		SDL_GetRendererOutputSize(gfx.renderer, &ow, &oh);
+	snprintf(now, sizeof(now), "%s|%s|%dx%d", st ? st : "", bg ? bg : "", ow, oh);
 	if (strcmp(now, last)) {
 		snprintf(last, sizeof(last), "%s", now);
 		gfx_screen_dirty();
@@ -490,7 +547,7 @@ static void gfx_draw_background(void)
 	const char *path = getenv("AI5_BACKGROUND");
 	if (strcmp(path ? path : "", bg_loaded))
 		gfx_load_background(path);
-	if (!bg_texture || gfx_stretch)
+	if (!bg_texture || gfx_mode == GM_STRETCH)
 		return;
 	int w, h;
 	if (SDL_GetRendererOutputSize(gfx.renderer, &w, &h) || w <= 0 || h <= 0)
@@ -503,7 +560,10 @@ static void gfx_draw_background(void)
 	int sw = (int)(w / scale), sh = (int)(h / scale);
 	SDL_Rect src = { (bg_w - sw) / 2, (bg_h - sh) / 2, sw, sh };
 	SDL_RenderCopy(gfx.renderer, bg_texture, &src, NULL);
-	SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+	if (gfx_mode == GM_LOGICAL)
+		SDL_RenderSetLogicalSize(gfx.renderer, gfx_view.w, gfx_view.h);
+	else
+		gfx_apply_scale();
 }
 
 

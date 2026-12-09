@@ -327,6 +327,11 @@ final class ButtonLayer {
         if (c.x >= 0 && c.y >= 0 && c.x <= 1 && c.y <= 1) {
             x = c.x * w - bw / 2f;
             y = c.y * h - bh / 2f;
+        } else if (AppSettings.portrait) {
+            // held upright: the picture is at the top, the buttons go under it
+            float[] p = portraitSlot(id, w, h);
+            x = p[0] - bw / 2f;
+            y = p[1] - bh / 2f;
         } else if (!d[5].isEmpty()) {
             x = Float.parseFloat(d[5]) * w - bw / 2f;
             y = Float.parseFloat(d[3]) * h - bh / 2f;
@@ -336,6 +341,101 @@ final class ButtonLayer {
         }
         b.setX(Math.max(0, Math.min(w - bw, x)));
         b.setY(Math.max(0, Math.min(h - bh, y)));
+    }
+
+    // ------------------------------------------------------------ portrait layout
+
+    private Button viewOf(String id) {
+        for (Button b : buttons) {
+            if (id.equals(b.getTag()))
+                return b;
+        }
+        return null;
+    }
+
+    private int measuredWidth(Button b, int w, int h) {
+        if (b.getWidth() > 0)
+            return b.getWidth();
+        b.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST));
+        return b.getMeasuredWidth();
+    }
+
+    private int measuredHeight(Button b, int w, int h) {
+        if (b.getHeight() > 0)
+            return b.getHeight();
+        measuredWidth(b, w, h);
+        return b.getMeasuredHeight();
+    }
+
+    /*
+     * Where a button without a saved place goes when the phone is held upright:
+     * the game picture fills the top (its own ratio, as wide as the screen), so
+     * the buttons use the empty area below it, near the bottom edge where the
+     * thumbs are. The arrow keys, if shown, make a cross at the bottom left; the
+     * others a grid beside / above it, as many columns as fit. Returns the
+     * center of the button.
+     */
+    private float[] portraitSlot(String id, int w, int h) {
+        int margin = dp(10);
+        float top = w * AppSettings.gameAspect() + dp(14);
+        String[] arrowIds = { "up", "left", "right", "down" };
+        ArrayList<String> grid = new ArrayList<>();
+        ArrayList<String> arrows = new ArrayList<>();
+        int cellW = dp(48), cellH = dp(40); // at least the size of an arrow
+        for (String[] d : BUTTONS) {
+            BtnCfg c = cfg(d[0]);
+            boolean placed = c.x >= 0 && c.y >= 0 && c.x <= 1 && c.y <= 1;
+            if (placed || (c.hidden && !editing))
+                continue;
+            boolean arrow = false;
+            for (String ar : arrowIds)
+                arrow |= ar.equals(d[0]);
+            (arrow ? arrows : grid).add(d[0]);
+            Button b = viewOf(d[0]);
+            if (b != null) {
+                cellW = Math.max(cellW, measuredWidth(b, w, h) + dp(8));
+                cellH = Math.max(cellH, measuredHeight(b, w, h) + dp(10));
+            }
+        }
+        float bottom = h - dp(34);
+        boolean cross = arrows.size() == 4;
+        if (!cross) {
+            grid.addAll(arrows);
+            arrows.clear();
+        }
+        int ai = arrows.indexOf(id);
+        if (cross && ai >= 0) {
+            int cell = Math.max(cellW, cellH);
+            float cx = margin + cell * 1.5f, cy = bottom - cell * 1.5f;
+            switch (id) {
+            case "up": return new float[] { cx, cy - cell };
+            case "down": return new float[] { cx, cy + cell };
+            case "left": return new float[] { cx - cell, cy };
+            default: return new float[] { cx + cell, cy };
+            }
+        }
+        int idx = grid.indexOf(id);
+        if (idx < 0)
+            idx = 0;
+        float regionX = margin, regionW = w - 2f * margin;
+        if (cross) {
+            int cell = Math.max(cellW, cellH);
+            regionX = margin + cell * 3 + dp(10);
+            regionW = w - margin - regionX;
+        }
+        int cols = Math.max(1, Math.min(Math.min(grid.size(), 3), (int) (regionW / cellW)));
+        int rows = (grid.size() + cols - 1) / cols;
+        float startY = Math.max(top, bottom - rows * cellH);
+        int col = idx % cols, row = idx / cols;
+        return new float[] { regionX + (col + 0.5f) * regionW / cols, startY + (row + 0.5f) * cellH };
+    }
+
+    // the phone was turned: the buttons are those of the new way of holding it
+    void onOrientationChanged() {
+        if (editing)
+            cancelEditing();
+        buildButtons();
     }
 
     // ------------------------------------------------------------ button editor

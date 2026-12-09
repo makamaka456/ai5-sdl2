@@ -5,6 +5,7 @@ package org.ai5sdl2.launcher;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
@@ -59,6 +60,7 @@ public class GameActivity extends SDLActivity {
 
     @Override
     protected String[] getArguments() {
+        AppSettings.portrait = isPortrait();
         // fonts are copied to <files>/fonts by the launcher
         nativeSetenv("AI5_DATA_DIR", getFilesDir().getAbsolutePath());
         nativeSetenv("SDL_ANDROID_TRAP_BACK_BUTTON", "1");
@@ -83,6 +85,35 @@ public class GameActivity extends SDLActivity {
         nativeSetenv("AI5_STRETCH", AppSettings.stretch(this, gameId()) ? "1" : "0");
         nativeSetenv("AI5_BACKGROUND", AppSettings.backgroundEnv(this, gameId()));
         nativeSetenv("AI5_OPEN_ALL", AppSettings.openAll(this, gameId()) ? "1" : "0");
+        updateNotice();
+    }
+
+    private boolean isPortrait() {
+        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    // held upright: the engine always shows the picture in its own ratio at the
+    // top (the buttons go under it), so "꽉 채우기" is not possible; say so
+    private TextView notice;
+
+    private void updateNotice() {
+        if (notice == null)
+            return;
+        boolean show = AppSettings.portrait && AppSettings.stretch(this, gameId());
+        notice.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        boolean p = newConfig.orientation == Configuration.ORIENTATION_PORTRAIT;
+        if (p != AppSettings.portrait) {
+            AppSettings.portrait = p;
+            applyPadSettings(); // the gamepad mapping of this way of holding the phone
+            if (layer != null)
+                layer.onOrientationChanged();
+            updateNotice();
+        }
     }
 
     private void applyPadSettings() {
@@ -150,6 +181,26 @@ public class GameActivity extends SDLActivity {
             @Override public void onGear() { showSettings(); }
             @Override public void onEditEnd() {}
         });
+        notice = new TextView(this);
+        notice.setText("(세로화면에서는 원본비율로 출력됩니다.)");
+        notice.setTextColor(0xCCFFFFFF);
+        notice.setTextSize(12);
+        notice.setPadding(dp(10), dp(3), dp(10), dp(3));
+        GradientDrawable nbg = new GradientDrawable();
+        nbg.setColor(0x66000000);
+        nbg.setCornerRadius(dp(10));
+        notice.setBackground(nbg);
+        FrameLayout.LayoutParams nlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        nlp.bottomMargin = dp(6);
+        overlay.addView(notice, nlp);
+        updateNotice();
+    }
+
+    private int dp(float v) {
+        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v,
+                getResources().getDisplayMetrics());
     }
 
     // ------------------------------------------------------------ settings (⚙)
@@ -196,8 +247,8 @@ public class GameActivity extends SDLActivity {
         boolean stretch = AppSettings.stretch(this, gameId());
         boolean hasBg = !AppSettings.backgroundPath(this, gameId()).isEmpty();
         String[] items = {
-            "화면 비율:  " + (stretch ? "16:9 꽉 채우기  (누르면 → 4:3)" : "4:3 원래 비율  (누르면 → 16:9)"),
-            hasBg ? "배경화면 바꾸기 (4:3일 때 양옆에 보임)" : "배경화면 고르기 (4:3일 때 양옆에 보임)",
+            "화면 비율:  " + (stretch ? "꽉 채우기  (누르면 → 원본 비율)" : "원본 비율  (누르면 → 꽉 채우기)"),
+            hasBg ? "배경화면 바꾸기 (원본 비율일 때 양옆에 보임)" : "배경화면 고르기 (원본 비율일 때 양옆에 보임)",
             hasBg ? "배경화면 없애기" : "배경화면 없애기  (지금 없음)",
         };
         new AlertDialog.Builder(this)
