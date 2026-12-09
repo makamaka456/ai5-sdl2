@@ -24,6 +24,9 @@
  *  - girlsk2.mmo: the 13 name signs ("麗子 の思い出") of the girls' room
  *  - music.gp8: the tape list shown before a page tab is clicked (the patch
  *    made the Korean pages in musicp1.gp8, the script loads it into surface 9)
+ *  - the town mini map: the place names under the highlighted buildings
+ *    (smp1koma.mmo and its time of day variants): patch_places()
+ *  - the school mini map signs (smp2koma.mmo): patch_school()
  *  - the slot machine buttons (slotan.mmo, スタート / ストップ): see
  *    k8_kr_slot_buttons()
  */
@@ -76,6 +79,153 @@ static void patch_girls(unsigned surf)
 	gfx_text_set_colors(bg, fg);
 }
 
+/*
+ * The town mini map (smp1koma.mmo / smp1k_2.mmo / smp1k_3.mmo, the same 36
+ * cells in three times of day): every place that is highlighted has its name
+ * on a dark bar under it, written in Japanese. The bar (bx..) is the old one;
+ * it is painted over with a bar of the same color and the Korean name is
+ * written in it, a little wider if the name needs it but inside the cell
+ * piece (mx..). Names follow the Korean patch's town map (Utsuki, "-ne jip").
+ */
+static const struct place {
+	const char *name;
+	short bx0, by0, bx1, by1;
+	short mx0, my0, mx1, my1;
+} places[] = {
+	{ "스타시어", 0, 64, 80, 80, 0, 0, 80, 80 },
+	{ "스타쉽", 168, 63, 255, 80, 168, 0, 256, 80 },
+	{ "가든 수영장", 336, 88, 504, 104, 336, 0, 576, 104 },
+	{ "우츠키 아동공원", 674, 75, 784, 95, 672, 0, 784, 96 },
+	{ "도저비스트", 0, 239, 104, 256, 0, 168, 104, 256 },
+	{ "해피 스트라이크", 168, 237, 280, 256, 168, 168, 280, 256 },
+	{ "러브러브", 338, 260, 432, 280, 336, 168, 432, 280 },
+	{ "레이코네 집", 504, 251, 576, 271, 504, 168, 576, 272 },
+	{ "강호앞 가게", 674, 217, 722, 235, 672, 168, 728, 240 },
+	{ "라이징 맨션", 0, 431, 128, 448, 0, 336, 128, 448 },
+	{ "미라클 극장", 168, 395, 240, 415, 168, 336, 240, 416 },
+	{ "우츠키역", 336, 401, 440, 421, 336, 336, 440, 424 },
+	{ "카트레아", 504, 385, 568, 405, 504, 336, 568, 408 },
+	{ "유비키리 신사", 674, 447, 763, 464, 672, 336, 768, 464 },
+	{ "아이네 집", 4, 549, 52, 567, 0, 504, 56, 568 },
+	{ "신지네 집", 168, 551, 235, 568, 168, 504, 240, 568 },
+	{ "마호코네 집", 336, 544, 407, 564, 336, 504, 408, 568 },
+	{ "괴상한 지지의 가게", 504, 553, 616, 573, 504, 504, 616, 576 },
+	{ "우츠키 도서관", 676, 575, 764, 592, 672, 504, 768, 592 },
+	{ "마유미네 집", 0, 717, 74, 736, 0, 672, 80, 736 },
+	{ "미즈호네 집", 168, 717, 232, 736, 168, 672, 232, 736 },
+	{ "하루히코네 집", 372, 743, 472, 760, 336, 672, 472, 760 },
+	{ "우츠키 학원", 506, 771, 614, 791, 504, 672, 616, 792 },
+	{ "세계제일공원", 678, 783, 816, 800, 672, 672, 816, 800 },
+	{ "나나네 집", 0, 877, 72, 896, 0, 840, 72, 896 },
+	{ "미노루네 집", 168, 890, 222, 910, 168, 840, 224, 912 },
+	{ "료코네 집", 336, 887, 400, 904, 336, 840, 400, 904 },
+	{ "우츠키 고교 기숙사", 504, 909, 600, 928, 504, 840, 600, 928 },
+	{ "괴상한 바바의 가게", 672, 915, 768, 935, 672, 840, 768, 936 },
+	{ "대중소 잡화점", 0, 1086, 64, 1104, 0, 1008, 64, 1104 },
+	{ "지장 보살", 168, 1053, 240, 1072, 168, 1008, 240, 1072 },
+	{ "도게자", 336, 1057, 416, 1077, 336, 1008, 416, 1080 },
+	{ "우츠키 미술관", 510, 1074, 605, 1090, 504, 1008, 608, 1096 },
+	{ "우츠키 종합병원", 672, 1079, 784, 1096, 672, 1008, 784, 1096 },
+	{ "서서읽는 아가씨", 0, 1227, 88, 1247, 0, 1176, 88, 1248 },
+	{ "스피드 약국", 168, 1227, 232, 1247, 168, 1176, 232, 1248 },
+	{ "미유키네 집", 511, 48, 576, 64, 336, 0, 576, 104 },
+};
+#define PLACE_BAR 0x1e0000   // (0,0,30) in the order gfx_fill takes
+
+static int text_w(const char *text, int size)
+{
+	int w = 0;
+	for (const char *p = text; *p; ) {
+		if (*p == ' ') { w += size / 2; p++; continue; }
+		w += size;
+		p++;
+		while (((uint8_t)*p & 0xc0) == 0x80)
+			p++;
+	}
+	return w;
+}
+
+static void patch_places(unsigned surf)
+{
+	uint32_t bg, fg;
+	gfx_text_get_colors(&bg, &fg);
+	gfx_text_set_colors(PLACE_BAR, 0xe6d2cd);
+	for (unsigned i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+		const struct place *pl = &places[i];
+		int size = 12;
+		while (size > 9 && text_w(pl->name, size) + 8 > pl->mx1 - pl->mx0 - 2)
+			size--;
+		int w = text_w(pl->name, size) + 8;
+		int cx = (pl->bx0 + pl->bx1) / 2;
+		int x0 = pl->bx0, x1 = pl->bx1;
+		if (cx - w / 2 < x0)
+			x0 = cx - w / 2;
+		if (x0 + w > x1)
+			x1 = x0 + w;
+		if (x0 < pl->mx0 + 1)
+			x0 = pl->mx0 + 1;
+		if (x1 > pl->mx1 - 1)
+			x1 = pl->mx1 - 1;
+		gfx_fill(x0, pl->by0, x1 - x0, pl->by1 - pl->by0, surf, PLACE_BAR);
+		sign_text(surf, (x0 + x1) / 2, (pl->by0 + pl->by1) / 2 - size / 2 - 1, size, pl->name);
+	}
+	gfx_text_set_colors(bg, fg);
+}
+
+/*
+ * The school mini map (smp2koma.mmo, one big sheet of the floors): the
+ * Japanese signs on it (toilets, roof, the rooms, the schoolyard) and the
+ * hint "行きたい場所を選んでね". Each sign is a plate (or a dark bar for the
+ * hint) at a fixed place; the plate is filled with its own color and the
+ * Korean name written in it. Colors are in the order gfx_fill takes (0xBBGGRR).
+ * The names follow the Korean patch's school map.
+ */
+static const struct sign_k {
+	const char *name;
+	short x0, y0, x1, y1;
+	uint32_t fill, text;
+} school_signs[] = {
+	{ "남자 화장실", 282, 441, 336, 459, 0xfcf1da, 0x281e1e },
+	{ "남자 화장실", 282, 541, 336, 559, 0xfcf1da, 0x281e1e },
+	{ "남자 화장실", 282, 633, 336, 651, 0xfcf1da, 0x281e1e },
+	{ "남자 화장실", 282, 733, 336, 751, 0xfcf1da, 0x281e1e },
+	{ "남자 화장실", 282, 825, 336, 843, 0xfcf1da, 0x281e1e },
+	{ "여자 화장실", 306, 488, 360, 506, 0xfcf1da, 0x281e1e },
+	{ "여자 화장실", 306, 588, 360, 606, 0xfcf1da, 0x281e1e },
+	{ "여자 화장실", 306, 680, 360, 698, 0xfcf1da, 0x281e1e },
+	{ "여자 화장실", 306, 780, 360, 798, 0xfcf1da, 0x281e1e },
+	{ "여자 화장실", 306, 872, 360, 890, 0xfcf1da, 0x281e1e },
+	{ "옥상", 68, 916, 118, 933, 0xf2f3f2, 0x281e1e },
+	{ "옥상", 311, 916, 361, 933, 0xf2f3f2, 0x281e1e },
+	{ "옥상", 553, 916, 603, 933, 0xf2f3f2, 0x281e1e },
+	{ "음악실", 476, 966, 525, 987, 0xfcf1da, 0x281e1e },
+	{ "교장실", 162, 1018, 209, 1037, 0xfcf1da, 0x281e1e },
+	{ "운동장", 216, 1082, 266, 1098, 0xfcf1da, 0x281e1e },
+	{ "교무실", 73, 1114, 122, 1136, 0xe9e9dc, 0x281e1e },
+	{ "미술실", 457, 1157, 507, 1178, 0xe9e9dc, 0x281e1e },
+	{ "양호실", 242, 1211, 292, 1231, 0xe9e9dc, 0x281e1e },
+	{ "방송실", 8, 1258, 57, 1278, 0xfcf1da, 0x281e1e },
+	{ "시청각실", 260, 1304, 309, 1326, 0xfcf1da, 0x281e1e },
+	{ "창고", 92, 1348, 142, 1371, 0xfcf1da, 0x281e1e },
+	{ "가고 싶은 곳을 골라 줘", 350, 1076, 546, 1096, 0x174114, 0xebf0eb },
+};
+
+static void patch_school(unsigned surf)
+{
+	uint32_t bg, fg;
+	gfx_text_get_colors(&bg, &fg);
+	for (unsigned i = 0; i < sizeof(school_signs) / sizeof(school_signs[0]); i++) {
+		const struct sign_k *k = &school_signs[i];
+		int size = 12;
+		while (size > 9 && text_w(k->name, size) + 4 > k->x1 - k->x0)
+			size--;
+		gfx_fill(k->x0, k->y0, k->x1 - k->x0, k->y1 - k->y0, surf, k->fill);
+		gfx_text_set_colors(k->fill, k->text);
+		sign_text(surf, (k->x0 + k->x1) / 2, (k->y0 + k->y1) / 2 - size / 2 - 1, size, k->name);
+	}
+	gfx_text_set_colors(bg, fg);
+}
+
 // called after System.function[9] loaded the picture `name` into surface dst
 void k8_kr_picture(const char *name, unsigned dst)
 {
@@ -88,6 +238,11 @@ void k8_kr_picture(const char *name, unsigned dst)
 		*dot = 0;
 	if (!strcasecmp(base, "girlsk2")) {
 		patch_girls(dst);
+	} else if (!strcasecmp(base, "smp1koma") || !strcasecmp(base, "smp1k_2")
+			|| !strcasecmp(base, "smp1k_3")) {
+		patch_places(dst);
+	} else if (!strcasecmp(base, "smp2koma")) {
+		patch_school(dst);
 	} else if (!strcasecmp(base, "music")) {
 		// page 1 of the Korean tape list (musicp1, surface 9) into the list
 		// area of the base picture

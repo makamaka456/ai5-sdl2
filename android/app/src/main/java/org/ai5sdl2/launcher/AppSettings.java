@@ -166,7 +166,9 @@ final class AppSettings {
         // Kakyuusei 2008: scripts read Enter / click (0), ESC / right click (1),
         // Shift (6, faster effects) and Ctrl (7, skip). Right click = system
         // menu (hide window, backlog, auto / skip read text, settings, title)
-        { "kakyuusei2008", "menu|메뉴|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
+        // (the "menu" button = ESC: the system menu in dialogue, the town / school
+        // mini map on the field map)
+        { "kakyuusei2008", "menu|메뉴·미니맵|||1;skip|넘기기|||1;enter|결정|||0;gear|⚙|||1;"
                 + "hide|창 숨기기|left|0.25|1;log|지난 대사|left|0.40|1;"
                 + "shift|효과 빨리|left|0.55|0;" + ARROWS_ON },
         // YU-NO: ESC / right click = back (closes a sub menu, skips the

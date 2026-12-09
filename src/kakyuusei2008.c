@@ -25,6 +25,7 @@
 #include "vm_private.h"
 #include "ai5.h"
 #include "encoding.h"
+#include "gfx_private.h"
 
 /*
  * Kakyuusei, 2008 Windows release (AI5WIN.exe built 2008-07-18).
@@ -254,6 +255,23 @@ static void kakyuusei2008_update(void)
 	// script that sets System.flags & 0x100)
 	if (getenv("K8_DEBUG_VOICE"))
 		mem_set_sysvar16(mes_sysvar16_flags, mem_get_sysvar16(mes_sysvar16_flags) | 0x100);
+	// test: K8_DEBUG_PICDUMP="smp1koma.mmo:9:/tmp/out.bmp" loads that picture
+	// into the surface like the script does (so the Korean patches apply),
+	// saves the surface as a BMP file and ends the game
+	const char *dump = getenv("K8_DEBUG_PICDUMP");
+	if (dump) {
+		char name[64], path[256];
+		unsigned surf;
+		if (sscanf(dump, "%63[^:]:%u:%255s", name, &surf, path) == 3) {
+			struct param_list params = { .nr_params = 1 };
+			params.params[0].type = MES_PARAM_STRING;
+			snprintf(params.params[0].str, sizeof(params.params[0].str), "%s", name);
+			mem_set_sysvar16(mes_sysvar16_dst_surface, surf);
+			kakyuusei2008_load_image(&params);
+			SDL_SaveBMP(gfx_get_surface(surf), path);
+		}
+		exit(0);
+	}
 	nonomura_update_fn();
 	k8_effects_update();
 	k8_mesw_update();
