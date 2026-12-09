@@ -35,6 +35,7 @@
  *   111   calendar (class CCalendar, 0x413b70 / 0x413f90)
  *   138   staff roll (class CStaffRoll, 0x4429c0 / 0x442a00)
  *   141   remember the time / 142 minutes and seconds since then (0x42da50)
+ *   2     cross fade from the screen to surface 10 (0x414f20)
  *   1300  cross fade from the screen to surface 10 (0x417aa0)
  *   94, 133 are not in the dispatch of this EXE (no effect)
  */
@@ -367,6 +368,39 @@ static void util_fade(struct param_list *params)
 }
 
 /*
+ * Util(2, n[, color]) (AI5WIN.exe 0x4144e0 case 2 -> 0x414f20): cross fade
+ * from the screen to surface 10, 15 ms a step. The step is 256 / n (n kept
+ * in 1..256, at least 1), doubled when [DispEffect] IsPlay is 1. With a
+ * third argument surface 10 is first filled with that color (0x425b10), so
+ * Util(2,128,0xffffff) fades to white (the endings). START.MES uses
+ * Util(2,64) for the ELF logo background (logobkm.mmo, then logobk.mmo).
+ */
+static void util_fade_to_back(struct param_list *params)
+{
+	int n = vm_expr_param(params, 1);
+	if (n < 1)
+		n = 1;
+	if (n > 256)
+		n = 256;
+	int step = 256 / n;
+	if (step < 1)
+		step = 1;
+	const char *play = config_ini_get("DispEffect", "IsPlay");
+	if (play && atoi(play) == 1)
+		step *= 2;
+	if (params->nr_params > 2)
+		gfx_fill(0, 0, 640, 400, BACK, vm_expr_param(params, 2));
+	gfx_copy(0, 0, 640, 400, SCREEN, 0, 0, 11);
+	vm_timer_t timer = vm_timer_create();
+	for (int a = step; a < 256; a += step) {
+		gfx_copy(0, 0, 640, 400, 11, 0, 0, SCREEN);
+		gfx_blend(0, 0, 640, 400, BACK, 0, 0, SCREEN, a);
+		frame_wait(&timer, 15);
+	}
+	gfx_copy(0, 0, 640, 400, BACK, 0, 0, SCREEN);
+}
+
+/*
  * Util(141) remembers the time (0x2138), Util(142) writes the minutes and
  * seconds since then as four digits into var4[18-21] (bytes 0x92-0x95),
  * at most 99:59 (the music room's play time).
@@ -405,6 +439,7 @@ bool k8_util_effects(struct param_list *params)
 	case 138: util_staff_roll(); break;
 	case 141: util_clock(false); break;
 	case 142: util_clock(true); break;
+	case 2: util_fade_to_back(params); break;
 	case 1300: util_fade(params); break;
 	default: return false;
 	}

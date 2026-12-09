@@ -19,6 +19,7 @@
 #include "game.h"
 #include "gfx.h"
 #include "ini.h"
+#include "input.h"
 #include "memory.h"
 #include "vm.h"
 #include "vm_private.h"
@@ -100,6 +101,30 @@ static void k8_default_name(bool fill_empty)
  * had just faded out), instead of to black: she came back for a moment
  * between two scenes (phone recordings, 2026-12-08).
  */
+/*
+ * System.function[12](n) (AI5WIN.exe 0x42b040 -> 0x42b070 -> 0x43e910): the
+ * wait counts ticks of the script timer thread (0x43ea00, one tick every
+ * 15 ms) up to n / 3, so a wait is about 5n ms, not n ms as in Nonomura
+ * Byouin (the ELF logo in START.MES runs its .ax during [12](1200) = 6 s).
+ * Shift skips it (the original), Ctrl too (the launcher's skip button).
+ * Without an argument it waits for a click (Nonomura's handler).
+ */
+static void (*nonomura_wait_fn)(struct param_list *params);
+static void kakyuusei2008_wait(struct param_list *params)
+{
+	if (params->nr_params == 0) {
+		nonomura_wait_fn(params);
+		return;
+	}
+	unsigned ticks = vm_expr_param(params, 0) / 3;
+	vm_timer_t timer = vm_timer_create();
+	vm_timer_t target = timer + ticks * 15;
+	while (timer < target && !input_down(INPUT_CTRL) && !input_down(INPUT_SHIFT)) {
+		vm_peek();
+		vm_timer_tick(&timer, min(target - timer, 8));
+	}
+}
+
 static void (*nonomura_sys10_fn)(struct param_list *params);
 static void kakyuusei2008_sys10(struct param_list *params)
 {
@@ -394,6 +419,8 @@ static void kakyuusei2008_register(void)
 	g->sys[9] = kakyuusei2008_load_image;
 	nonomura_voice_fn = game_nonomura.sys[7];
 	g->sys[7] = kakyuusei2008_voice;
+	nonomura_wait_fn = game_nonomura.sys[12];
+	g->sys[12] = kakyuusei2008_wait;
 	nonomura_sys10_fn = game_nonomura.sys[10];
 	g->sys[10] = kakyuusei2008_sys10;
 	g->var4_size = 0x2000;
