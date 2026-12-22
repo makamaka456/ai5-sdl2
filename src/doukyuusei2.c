@@ -27,11 +27,13 @@
 #include "input.h"
 #include "map.h"
 #include "menu.h"
+#include "replay.h"
 #include "savedata.h"
 #include "sys.h"
 #include "vm_private.h"
 
 #include "doukyuusei2_pal.c"
+#include "doukyuusei2_scenes.h"
 
 #if 0
 #define PALETTE_LOG(...) NOTICE(__VA_ARGS__)
@@ -94,12 +96,24 @@ static void nanpa2_mem_init(void)
 	nanpa2_mem_restore();
 }
 
+static bool nanpa2_girls_room(uint16_t menu_flags);
+static bool nanpa2_debug_replay(void);
+
 static void nanpa2_menu_exec(void)
 {
+	if (nanpa2_debug_replay())
+		return;
 	uint16_t saved_flags = mem_get_sysvar16(mes_sysvar16_flags);
-	vm_flag_off(FLAG_LOG_ENABLE);
-	menu_exec();
-	mem_set_sysvar16(mes_sysvar16_flags, saved_flags);
+	do {
+		bool replay = replay_active;
+		vm_flag_off(FLAG_LOG_ENABLE);
+		menu_exec();
+		// the replayed scene ended inside the menu: memory (with the
+		// flags) was replaced
+		if (replay && !replay_active)
+			return;
+		mem_set_sysvar16(mes_sysvar16_flags, saved_flags);
+	} while (nanpa2_girls_room(saved_flags));
 }
 
 static void nanpa2_cursor(struct param_list *params)
@@ -133,6 +147,11 @@ static void nanpa2_anim(struct param_list *params)
 
 static void nanpa2_savedata(struct param_list *params)
 {
+	// a replayed scene must not touch the player's saves
+	if (replay_active) {
+		NOTICE("replay: SaveData(%u) ignored", vm_expr_param(params, 0));
+		return;
+	}
 	switch (vm_expr_param(params, 0)) {
 	case 0: savedata_resume_load(sys_save_name(params)); break;
 	case 1: savedata_resume_save(sys_save_name(params)); break;
@@ -1086,8 +1105,172 @@ static void nanpa2_yuki_resume(struct param_list *params)
 	yuki.enabled = true;
 }
 
+/*
+ * Scene replay: "Girls Room" (GIRL.MES) of the original is a slide show of
+ * CGs without any text. After choosing a girl we offer the story scripts these
+ * CGs come from (doukyuusei2_scenes.h) as well as the original slide show.
+ */
+static void nanpa2_heap_set(unsigned word, uint16_t val)
+{
+	le_put16(memory_raw, HEAP_OFF + word * 2, val);
+}
+
+// event scripts are named "<girl><number>"; everything else that a scene jumps
+// to is a location, the map or the title
+static bool nanpa2_is_scene(const char *mes)
+{
+	static const char *names[] = {
+		"MISAKO", "SAKURA", "MISATO", "MISA", "AZUMI", "KOZUE", "IZUMI", "MIREI",
+		"SACHI", "TOMOMI", "YOUKO", "KAREN", "HIROKO", "MINORI", "KUMIKO", "YUI",
+	};
+	for (unsigned i = 0; i < ARRAY_SIZE(names); i++) {
+		size_t len = strlen(names[i]);
+		if (strncasecmp(mes, names[i], len))
+			continue;
+		const char *p = mes + len;
+		while (*p >= '0' && *p <= '9')
+			p++;
+		if (*p == '.' || !*p)
+			return true;
+	}
+	return false;
+}
+
+static void nanpa2_replay_blackout(void)
+{
+	anim_halt_all();
+	hana.enabled = false;
+	yuki.enabled = false;
+	async_crossfade_active = false;
+	audio_voice_stop(0);
+	audio_se_stop(0);
+	audio_fade(AUDIO_CH_BGM, AUDIO_VOLUME_MIN, 250, true, false);
+	uint8_t black[256 * 4] = {0};
+	gfx_palette_crossfade(black, 0, 236, 400);
+	gfx_fill(0, 0, 640, 400, 0, 0);
+}
+
+static void nanpa2_replay_finish(void)
+{
+	if (getenv("DK2_DEBUG_REPLAY"))
+		exit(0);
+	nanpa2_replay_blackout();
+	mem_set_var32(17, 0xffff); // current BGM: none
+	cursor_show();
+	vm_load_mes("girl.mes");
+}
+
+static const struct replay_game nanpa2_replay = {
+	.is_scene = nanpa2_is_scene,
+	.finish = nanpa2_replay_finish,
+};
+
+static void nanpa2_replay_start(const struct replay_scene *s)
+{
+	replay_save();
+	nanpa2_replay_blackout();
+
+	// same state as at the start of the story (OPEN1.MES)
+	for (int i = 0; i < 1920; i++)
+		mem_set_var4(i, 0);
+	for (int i = 0; i < 499; i++)
+		nanpa2_heap_set(i, 0);
+	mem_set_var4(2001, 0);
+	mem_set_var4(2002, 1);
+	for (int i = 950; i <= 964; i++)
+		mem_set_var4(i, 15); // every girl likes the hero
+	static const uint16_t clear[] = { 2022, 2024, 2025, 2028, 2029, 2043, 2045, 2046 };
+	for (unsigned i = 0; i < ARRAY_SIZE(clear); i++)
+		mem_set_var4(clear[i], 0);
+	mem_set_var16(22, 10);
+	mem_set_var16(12, 5000);
+	mem_set_var16(7, s->date);
+	mem_set_var16(4, s->dow);
+	mem_set_var16(19, s->time);
+	mem_set_var32(17, 0xffff);
+	// date copies: 42/43 = the day after a time skip, 38/39 = date of the
+	// last visit of a location script
+	nanpa2_heap_set(42, s->dow);
+	nanpa2_heap_set(43, s->date);
+	for (const char *p = s->vars; *p;) {
+		bool heap = *p == 'h';
+		char *end;
+		unsigned no = strtoul(p + heap, &end, 10);
+		unsigned val = strtoul(end + 1, &end, 10);
+		if (heap)
+			nanpa2_heap_set(no, val);
+		else
+			mem_set_var4(no, val);
+		p = *end == ',' ? end + 1 : end;
+	}
+
+	// message window (procedures of DEFMAIN.MES, as OPEN1.MES does)
+	vm_call_procedure(44);
+	vm_call_procedure(56);
+	memcpy(memory.palette, memory.saved_palette, 256 * 4);
+	memcpy(memory.palette, nanpa2_low_palette, 16 * 4);
+	gfx_palette_crossfade(memory.palette, 0, 236, 100);
+	gfx_palette_copy(memory.palette, 0, 256);
+	cursor_show();
+	replay_start(&nanpa2_replay, s);
+}
+
+// after a menu: true = show the menu again
+static bool nanpa2_girls_room(uint16_t menu_flags)
+{
+	int girl = mem_get_var16(18);
+	if (strcasecmp(mem_mes_name(), "GIRL.MES") || replay_active || girl < 1 || girl > 15)
+		return false;
+	int r = replay_pick(nanpa2_scenes, ARRAY_SIZE(nanpa2_scenes), girl, ".gp8");
+	if (r == REPLAY_PICK_CANCEL)
+		return true;
+	if (r >= 0)
+		nanpa2_replay_start(&nanpa2_scenes[r]);
+	return false;
+}
+
+/*
+ * Testing: DK2_DEBUG_REPLAY=n starts scene n from the title menu and quits when
+ * it is over; DK2_DEBUG_AUTO=1 clicks at random with Ctrl held down meanwhile.
+ */
+static bool nanpa2_debug_replay(void)
+{
+	static bool started = false;
+	const char *n = getenv("DK2_DEBUG_REPLAY");
+	if (!n || replay_active)
+		return false;
+	if (started)
+		return false;
+	started = true;
+	if ((unsigned)atoi(n) >= ARRAY_SIZE(nanpa2_scenes))
+		exit(3);
+	nanpa2_replay_start(&nanpa2_scenes[atoi(n)]);
+	return true;
+}
+
+static void nanpa2_debug_auto(void)
+{
+	static int on = -1;
+	static uint32_t next = 0;
+	static bool down = false;
+	if (on < 0)
+		on = getenv("DK2_DEBUG_AUTO") != NULL;
+	if (!on || !replay_active || SDL_GetTicks() < next)
+		return;
+	next = SDL_GetTicks() + (down ? 20 : 40);
+	down = !down;
+	if (down) {
+		cursor_virtual_move(-2000, -2000);
+		cursor_virtual_move(rand() % 540, rand() % 398);
+	}
+	input_key_event(INPUT_CTRL, true);
+	input_key_event(INPUT_ACTIVATE, down);
+}
+
 static void nanpa2_update(void)
 {
+	nanpa2_debug_auto();
+	replay_update();
 	if (async_crossfade_active && vm_timer_tick_async(&async_crossfade_t, 15)) {
 		if (!nanpa2_fixed_crossfade_tick(async_crossfade_palette)) {
 			async_crossfade_active = false;

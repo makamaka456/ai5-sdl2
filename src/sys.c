@@ -33,6 +33,7 @@
 #include "gfx_private.h"
 #include "input.h"
 #include "menu.h"
+#include "replay.h"
 #include "savedata.h"
 #include "sys.h"
 #include "texthook.h"
@@ -191,6 +192,7 @@ void sys_load_file(struct param_list *params)
 
 void _sys_load_image(const char *name, unsigned i, unsigned x_mult)
 {
+	replay_image(name);
 	GFX_LOG("load_image(\"%s\", %d)", name, i);
 	struct archive_data *data = _asset_cg_load(name);
 	if (!data) {

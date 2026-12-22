@@ -112,6 +112,7 @@ add_library(main SHARED
 	${ENGINE}/hanahebi.c
 	${ENGINE}/nonomura.c
 	${ENGINE}/openall.c
+	${ENGINE}/replay.c
 	${ENGINE}/kawarazaki.c
 	${ENGINE}/kakyuusei2008.c
 	${ENGINE}/kakyuusei2008_title.c

@@ -41,6 +41,7 @@
 #include "input.h"
 #include "memory.h"
 #include "menu.h"
+#include "replay.h"
 #include "texthook.h"
 #include "vm_private.h"
 #include "encoding.h"
@@ -1053,6 +1054,8 @@ void vm_stmt_mesjmp(void)
 	struct param_list params = {0};
 	game->vm.read_params(&params);
 
+	if (replay_mesjmp(vm_string_param(&params, 0)))
+		return;
 	vm_load_mes(vm_string_param(&params, 0));
 
 	vm_flag_on(FLAG_RETURN);
@@ -1345,8 +1348,13 @@ void vm_exec(void)
 			vm_flag_off(FLAG_RETURN);
 			vm.ip.ptr = 0;
 		}
-		if (!vm_exec_statement())
+		if (unlikely(replay_active) && replay_statement(vm_peek_byte()))
+			continue;
+		if (!vm_exec_statement()) {
+			if (vm.scope_counter == 1 && replay_toplevel_return())
+				continue;
 			break;
+		}
 		vm_peek();
 	}
 	vm.scope_counter--;

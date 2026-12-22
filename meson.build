@@ -55,6 +55,7 @@ sources = [
   'src/hanahebi.c',
   'src/nonomura.c',
   'src/openall.c',
+  'src/replay.c',
   'src/kawarazaki.c',
   'src/kakyuusei2008.c',
   'src/kakyuusei2008_title.c',
