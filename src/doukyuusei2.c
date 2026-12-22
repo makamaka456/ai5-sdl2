@@ -1260,8 +1260,11 @@ static void nanpa2_debug_auto(void)
 	next = SDL_GetTicks() + (down ? 20 : 40);
 	down = !down;
 	if (down) {
+		int x = rand() % 640, y = rand() % 398;
+		if (x > 530 && y < 30) // the "end replay" button
+			y += 30;
 		cursor_virtual_move(-2000, -2000);
-		cursor_virtual_move(rand() % 540, rand() % 398);
+		cursor_virtual_move(x, y);
 	}
 	input_key_event(INPUT_CTRL, true);
 	input_key_event(INPUT_ACTIVATE, down);

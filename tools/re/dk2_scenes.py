@@ -23,9 +23,9 @@ for m,L in T.items():
             if x:E[x[2].upper()].append((m,i,x[1]))
 def nosz(s): return re.sub(r'\s+','',s)
 PRE=['MISAKO','MISA','AZUMI','KOZUE','IZUMI','MIREI','MISATO','KAREN','MINORI','SACHI','TOMOMI','YOUKO','KUMIKO','YUI','SAKURA']
-EV=re.compile(r'^(MISAKO|SAKURA|MISA|AZUMI|KOZUE|IZUMI|MIREI|MISATO|SACHI|TOMOMI|YOUKO|KAREN|HIROKO|MINORI|KUMIKO|YUI)\d*$')
+EV=re.compile(r'^(MISAKO|SAKURA|MISA|AZUMI|KOZUE|IZUMI|MIREI|MISATO|SACHI|TOMOMI|YOUKO|KAREN|HIROKO|MINORI|KUMIKO|YUI)\d*$|^TRAVEL1$')
 LOC={'63A':'','39':'559','45A':'899','41_SUB':'1528','14:r08':'1723','14:r07':'1724','62':'188','02':'320','05':'633','06':'633','07':'633','09A':'','39_SUB':'353','41:q08':'1574','41:r03':'1607'}
-SKIP=re.compile(r'(_S|_X|_Y|_Z|SPE|_SPE)$|^(START|ENDING|TRAVEL\d*$|S\d+$)')
+SKIP=re.compile(r'(_S|_X|_Y|_Z|SPE|_SPE)$|^(START|ENDING|TRAVEL$|S\d+$)')
 sec=None;S={}
 for l in T['GIRL']:
     m=re.search(r'jz var16\[18\] == (\d+) L',l)
@@ -125,7 +125,7 @@ for g,cgs in S.items():
     for cg in cgs:
         c=[(n,i) for n,i in idx[cg] if not SKIP.search(n)]
         own=[x for x in c if re.match(r'^%s\d*$'%p,x[0])]
-        oth=[x for x in c if EV.match(x[0])]
+        oth=sorted([x for x in c if EV.match(x[0])],key=lambda x:x[0]!='TRAVEL1')
         loc=[x for x in c if x[0] in LOC or x[0]+':'+cg in LOC]
         for n,i in (own or oth[:1] or loc[:1]):
             key=(n,cg) if n in('41','14') else n
@@ -142,7 +142,7 @@ for g,cgs in S.items():
 for g,cg,v in ((5,'f05','1104:1,910:3'),(7,'i04','1104:5'),(11,'o05','1104:1,1243:1'),(12,'p01','1104:7'),(14,'r01','1104:1,1497:1')):
     out.append((g,'ONSEN',cg,1230,2030,0,dict(tuple(map(int,x.split(':'))) for x in v.split(',')),0))
 # 대본 조건만으로는 날짜를 알 수 없는 장면 (앞뒤 장면의 날짜로 정함)
-FIX={'izumi11':(1230,2130),'izumi12':(1230,2130),'sachi1':(1230,2130),'sachi2':(1230,2130),'sachi3':(1230,2130),'sachi4':(1230,2130),'sachi5':(1230,2130),
+FIX={'travel1':(1229,730),'izumi11':(1230,2130),'izumi12':(1230,2130),'sachi1':(1230,2130),'sachi2':(1230,2130),'sachi3':(1230,2130),'sachi4':(1230,2130),'sachi5':(1230,2130),
  'tomomi5':(1230,2130),'youko5':(1230,2130),'yui1':(1230,2130),'kozue16':(1227,2000),'misato3':(1302,1000),'misato5':(1302,1000),'misato6':(1302,1000),'misato7':(1302,1000),'misato8':(1302,1000),
  'sachi7':(1304,2000),'sachi9':(1304,2000),'tomomi9':(1304,1730),'tomomi10':(1304,2000),'tomomi11':(1304,2000),'tomomi12':(1304,2000),
  'kumiko3':(1303,2130),'41q08':(1304,1200),'yui7':(1229,2000),'youko7':(1305,2030),'youko8':(1305,2030),'14r08':(1305,2200),'yui8':(1305,2200),'14r07':(1305,2330),'yui9':(1305,2330),'yui10':(1305,2330),
