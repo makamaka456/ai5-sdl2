@@ -42,7 +42,7 @@
 #define MAX_ITEMS 64
 
 // hot spots besides the thumbnails
-enum { HOT_NONE = -1, HOT_CG = 1000, HOT_BACK, HOT_PREV, HOT_NEXT };
+enum { HOT_NONE = -1, HOT_PREV = 1000, HOT_NEXT, HOT_BACK };
 
 struct picker {
 	const struct replay_scene *scenes;
@@ -124,7 +124,6 @@ static void load_page(struct picker *p)
 static SDL_Rect foot_rect(int hot)
 {
 	switch (hot) {
-	case HOT_CG:   return (SDL_Rect) { GRID_X, FOOT_Y, 176, FOOT_H };
 	case HOT_PREV: return (SDL_Rect) { 244, FOOT_Y, 60, FOOT_H };
 	case HOT_NEXT: return (SDL_Rect) { 380, FOOT_Y, 60, FOOT_H };
 	default:       return (SDL_Rect) { 504, FOOT_Y, 120, FOOT_H };
@@ -143,8 +142,8 @@ static void draw_picker(struct picker *p, int hot)
 {
 	SDL_Surface *s = gfx_get_overlay(PICK_OVERLAY);
 	fill(s, 0, 0, s->w, s->h, 20, 24, 36);
-	ui_draw_text(s, GRID_X, 17, UI_TEXT("Scene replay: choose a scene",
-				"장면 회상 — 다시 볼 장면을 고르세요"), white);
+	ui_draw_text(s, GRID_X, 17, UI_TEXT("Scene replay: choose a scene to play",
+				"회상씬 감상 — 플레이할 장면을 고르세요"), white);
 	for (int i = 0; i < PER_PAGE; i++) {
 		int n = p->page * PER_PAGE + i;
 		if (n >= p->nr)
@@ -162,7 +161,6 @@ static void draw_picker(struct picker *p, int hot)
 		snprintf(t, sizeof(t), UI_TEXT("Scene %d", "장면 %d"), n + 1);
 		text_center(s, x, y + THUMB_H + 10, THUMB_W, t, hot == i ? white : dim);
 	}
-	draw_button(s, HOT_CG, hot, UI_TEXT("CG slide show", "그림만 이어 보기"));
 	if (p->pages > 1) {
 		char t[16];
 		snprintf(t, sizeof(t), "%d / %d", p->page + 1, p->pages);
@@ -183,8 +181,8 @@ static int hit_test(struct picker *p, int mx, int my)
 		if (SDL_PointInRect(&m, &r))
 			return i;
 	}
-	static const int ids[] = { HOT_CG, HOT_BACK, HOT_PREV, HOT_NEXT };
-	for (int i = 0; i < (p->pages > 1 ? 4 : 2); i++) {
+	static const int ids[] = { HOT_BACK, HOT_PREV, HOT_NEXT };
+	for (int i = 0; i < (p->pages > 1 ? 3 : 1); i++) {
 		SDL_Rect r = foot_rect(ids[i]);
 		if (SDL_PointInRect(&m, &r))
 			return ids[i];
@@ -204,7 +202,7 @@ static int move_hot(struct picker *p, int hot, enum input_event_type dir)
 	int n = page_items(p);
 	if (hot == HOT_NONE)
 		return 0;
-	if (hot < HOT_CG) {
+	if (hot < HOT_PREV) {
 		if (dir == INPUT_LEFT)
 			return hot > 0 ? hot - 1 : hot;
 		if (dir == INPUT_RIGHT)
@@ -213,23 +211,15 @@ static int move_hot(struct picker *p, int hot, enum input_event_type dir)
 			return hot >= COLS ? hot - COLS : hot;
 		if (hot + COLS < n)
 			return hot + COLS;
-		return hot % COLS < 2 ? HOT_CG : HOT_BACK;
+		return HOT_BACK;
 	}
 	if (dir == INPUT_UP)
 		return (n - 1) / COLS * COLS;
-	static const int order[] = { HOT_CG, HOT_PREV, HOT_NEXT, HOT_BACK };
-	int i = 0;
-	while (order[i] != hot)
-		i++;
-	do {
-		if (dir == INPUT_LEFT && i > 0)
-			i--;
-		else if (dir == INPUT_RIGHT && i < 3)
-			i++;
-		else
-			break;
-	} while (p->pages < 2 && (order[i] == HOT_PREV || order[i] == HOT_NEXT));
-	return order[i];
+	if (p->pages > 1 && dir == INPUT_LEFT && hot > HOT_PREV)
+		return hot - 1;
+	if (p->pages > 1 && dir == INPUT_RIGHT && hot < HOT_BACK)
+		return hot + 1;
+	return hot;
 }
 
 int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
@@ -241,7 +231,7 @@ int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
 			p.item[p.nr++] = i;
 	}
 	if (!p.nr)
-		return REPLAY_PICK_CG;
+		return REPLAY_PICK_CANCEL;
 	p.pages = (p.nr + PER_PAGE - 1) / PER_PAGE;
 	load_page(&p);
 
@@ -279,10 +269,6 @@ int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
 			_input_wait_until_up(INPUT_ACTIVATE);
 			if (hot == HOT_BACK)
 				break;
-			if (hot == HOT_CG) {
-				result = REPLAY_PICK_CG;
-				break;
-			}
 			if (hot == HOT_PREV)
 				p.page = (p.page + p.pages - 1) % p.pages;
 			else if (hot == HOT_NEXT)
@@ -318,13 +304,16 @@ static struct {
 	const struct replay_scene *scene;
 	bool abort;
 	bool cg_seen;
-	int hover;          // button state on screen (-1 = not drawn)
-	unsigned presses;   // clicks seen so far
 	// the gallery was restarted as the outermost script: run the title
 	// script when it returns (originally the title called it)
 	bool gallery_on_top;
 	char title_mes[32];
 } rp;
+
+static struct replay_button end_button;
+
+#define BTN_W 92
+#define BTN_H 20
 
 void replay_save(void)
 {
@@ -346,8 +335,11 @@ void replay_start(const struct replay_game *game, const struct replay_scene *sce
 	rp.scene = scene;
 	rp.abort = false;
 	rp.cg_seen = false;
-	rp.hover = -1;
-	rp.presses = input_press_count(INPUT_ACTIVATE);
+	end_button = (struct replay_button) {
+		.x = gfx_view.w - BTN_W - 4, .y = 4, .w = BTN_W, .h = BTN_H,
+		.text = UI_TEXT("End replay", "회상 끝내기"),
+	};
+	replay_button_reset(&end_button);
 	rp.gallery_on_top = false;
 	replay_active = true;
 	vm_load_mes(name);
@@ -358,7 +350,7 @@ static void replay_end(const char *why)
 {
 	NOTICE("replay: end of %s (%s)", rp.scene->mes, why);
 	replay_active = false;
-	gfx_overlay_disable(BUTTON_OVERLAY);
+	replay_button_hide();
 	memcpy(&memory, &saved->memory, sizeof(memory));
 	memcpy(vm.procedures, saved->procedures, sizeof(vm.procedures));
 	rp.gallery_on_top = true;
@@ -415,6 +407,8 @@ bool replay_toplevel_return(void)
 	}
 	if (rp.gallery_on_top && rp.title_mes[0]) {
 		rp.gallery_on_top = false;
+		if (rp.game->to_title)
+			rp.game->to_title();
 		vm_load_mes(rp.title_mes);
 		vm_flag_on(FLAG_RETURN);
 		return true;
@@ -434,31 +428,41 @@ void replay_image(const char *name)
 	}
 }
 
-#define BTN_W 92
-#define BTN_H 20
-#define BTN_X (gfx_view.w - BTN_W - 4)
-#define BTN_Y 4
-
-void replay_update(void)
+void replay_button_reset(struct replay_button *b)
 {
-	if (!replay_active || rp.abort)
-		return;
+	b->hover = -1;
+	b->presses = input_press_count(INPUT_ACTIVATE);
+}
+
+bool replay_button_update(struct replay_button *b)
+{
 	// (reads events: must come before the cursor position)
 	unsigned presses = input_press_count(INPUT_ACTIVATE);
 	unsigned x, y;
 	cursor_get_pos(&x, &y);
-	int hover = (int)x >= (int)BTN_X && (int)x < (int)BTN_X + BTN_W
-		&& (int)y >= BTN_Y && (int)y < BTN_Y + BTN_H;
-	if (hover != rp.hover) {
+	SDL_Point m = { x, y };
+	SDL_Rect r = { b->x, b->y, b->w, b->h };
+	int hover = SDL_PointInRect(&m, &r);
+	if (hover != b->hover) {
 		SDL_Surface *s = gfx_get_overlay(BUTTON_OVERLAY);
 		SDL_FillRect(s, NULL, 0);
-		fill(s, BTN_X, BTN_Y, BTN_W, BTN_H, hover ? 170 : 30, hover ? 60 : 34, hover ? 60 : 48);
-		text_center(s, BTN_X, BTN_Y + BTN_H / 2, BTN_W,
-				UI_TEXT("End replay", "회상 끝내기"), white);
+		fill(s, b->x, b->y, b->w, b->h, hover ? 170 : 30, hover ? 60 : 34, hover ? 60 : 48);
+		text_center(s, b->x, b->y + b->h / 2, b->w, b->text, white);
 		gfx_overlay_enable(BUTTON_OVERLAY);
-		rp.hover = hover;
+		b->hover = hover;
 	}
-	if (presses != rp.presses && hover)
+	bool clicked = presses != b->presses && hover;
+	b->presses = presses;
+	return clicked;
+}
+
+void replay_button_hide(void)
+{
+	gfx_overlay_disable(BUTTON_OVERLAY);
+}
+
+void replay_update(void)
+{
+	if (replay_active && !rp.abort && replay_button_update(&end_button))
 		rp.abort = true;
-	rp.presses = presses;
 }

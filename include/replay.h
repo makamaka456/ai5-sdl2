@@ -37,15 +37,29 @@ struct replay_game {
 	bool (*is_scene)(const char *mes);
 	// after memory was restored: clean up and load the gallery script
 	void (*finish)(void);
+	// before the title script is started again (after the gallery returned)
+	void (*to_title)(void);
 };
 
 // result of replay_pick()
 #define REPLAY_PICK_CANCEL (-1)
-#define REPLAY_PICK_CG (-2)
 
-// show the scenes of `group`; returns an index into `scenes` or REPLAY_PICK_*
+// show the scenes of `group`; returns an index into `scenes` or REPLAY_PICK_CANCEL
 int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
 		const char *cg_ext);
+
+// a button drawn over the game screen; set the geometry and text, then call
+// replay_button_reset() and replay_button_update() from the update function
+struct replay_button {
+	int x, y, w, h;
+	const char *text;
+	int hover;          // state on screen (-1 = not drawn)
+	unsigned presses;   // clicks seen so far
+};
+void replay_button_reset(struct replay_button *b);
+// draws the button; true if it was clicked
+bool replay_button_update(struct replay_button *b);
+void replay_button_hide(void);
 
 // save the state (to be restored at the end)
 void replay_save(void);

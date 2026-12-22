@@ -96,7 +96,10 @@ static void nanpa2_mem_init(void)
 	nanpa2_mem_restore();
 }
 
-static bool nanpa2_girls_room(uint16_t menu_flags);
+static bool nanpa2_girls_room(void);
+static void nanpa2_title_begin(void);
+static void nanpa2_title_end(void);
+static void nanpa2_title_shown(void);
 static bool nanpa2_debug_replay(void);
 
 static void nanpa2_menu_exec(void)
@@ -107,13 +110,15 @@ static void nanpa2_menu_exec(void)
 	do {
 		bool replay = replay_active;
 		vm_flag_off(FLAG_LOG_ENABLE);
+		nanpa2_title_begin();
 		menu_exec();
+		nanpa2_title_end();
 		// the replayed scene ended inside the menu: memory (with the
 		// flags) was replaced
 		if (replay && !replay_active)
 			return;
 		mem_set_sysvar16(mes_sysvar16_flags, saved_flags);
-	} while (nanpa2_girls_room(saved_flags));
+	} while (nanpa2_girls_room());
 }
 
 static void nanpa2_cursor(struct param_list *params)
@@ -121,7 +126,7 @@ static void nanpa2_cursor(struct param_list *params)
 	switch (vm_expr_param(params, 0)) {
 	case 0: cursor_show(); break;
 	case 1: cursor_hide(); break;
-	case 3: sys_cursor_save_pos(params); break;
+	case 3: nanpa2_title_shown(); sys_cursor_save_pos(params); break;
 	case 4: cursor_set_pos(vm_expr_param(params, 1), vm_expr_param(params, 2)); break;
 	case 5: cursor_load(vm_expr_param(params, 1) * 2, 2, NULL); break;
 	default: VM_ERROR("System.Cursor.function[%u] not implemented",
@@ -1107,8 +1112,9 @@ static void nanpa2_yuki_resume(struct param_list *params)
 
 /*
  * Scene replay: "Girls Room" (GIRL.MES) of the original is a slide show of
- * CGs without any text. After choosing a girl we offer the story scripts these
- * CGs come from (doukyuusei2_scenes.h) as well as the original slide show.
+ * CGs without any text; it is left as it is. Our own button on the title screen
+ * opens the same girl selection, but choosing a girl there offers the story
+ * scripts these CGs come from (doukyuusei2_scenes.h).
  */
 static void nanpa2_heap_set(unsigned word, uint16_t val)
 {
@@ -1136,6 +1142,57 @@ static bool nanpa2_is_scene(const char *mes)
 	return false;
 }
 
+static struct replay_button title_button;
+static bool title_menu;       // the title menu is running
+static bool title_ready;      // ... and faded in
+static bool title_clicked;    // our button was clicked
+static bool replay_room;      // GIRL.MES was opened with our button
+
+// var4[3]: set by START1.MES if "Girls Room" is in the menu (some girl was
+// cleared, or AI5_OPEN_ALL is on)
+static void nanpa2_title_begin(void)
+{
+	title_menu = title_ready = title_clicked = false;
+	// (START1.MES has a second menu with one entry: loading)
+	if (strcasecmp(mem_mes_name(), "START1.MES") || menu_count_entries() < 2)
+		return;
+	replay_room = false;
+	title_menu = mem_get_var4(3) != 0;
+}
+
+// procedure 39 of the menu runs for the first time after the fade in
+static void nanpa2_title_shown(void)
+{
+	if (!title_menu || title_ready)
+		return;
+	title_button = (struct replay_button) {
+		.x = gfx_view.w - 136, .y = 12, .w = 124, .h = 30,
+		.text = UI_TEXT("Play scenes", "회상씬 감상"),
+	};
+	replay_button_reset(&title_button);
+	title_ready = true;
+}
+
+static void nanpa2_title_update(void)
+{
+	if (title_ready && !title_clicked && replay_button_update(&title_button)) {
+		title_clicked = true;
+		vm_flag_on(FLAG_MENU_RETURN);
+	}
+}
+
+static void nanpa2_title_end(void)
+{
+	if (title_ready)
+		replay_button_hide();
+	if (title_clicked) {
+		_input_wait_until_up(INPUT_ACTIVATE);
+		mem_set_var16(18, 4); // as if "Girls Room" was chosen
+		replay_room = true;
+	}
+	title_menu = title_ready = title_clicked = false;
+}
+
 static void nanpa2_replay_blackout(void)
 {
 	anim_halt_all();
@@ -1160,9 +1217,17 @@ static void nanpa2_replay_finish(void)
 	vm_load_mes("girl.mes");
 }
 
+// START1.MES saves "the story was played" (var4[2026]) to the common flag file
+// if var4[2015] == 1; start it like after booting, where it loads that file
+static void nanpa2_replay_to_title(void)
+{
+	mem_set_var4(2015, 0);
+}
+
 static const struct replay_game nanpa2_replay = {
 	.is_scene = nanpa2_is_scene,
 	.finish = nanpa2_replay_finish,
+	.to_title = nanpa2_replay_to_title,
 };
 
 static void nanpa2_replay_start(const struct replay_scene *s)
@@ -1216,16 +1281,16 @@ static void nanpa2_replay_start(const struct replay_scene *s)
 }
 
 // after a menu: true = show the menu again
-static bool nanpa2_girls_room(uint16_t menu_flags)
+static bool nanpa2_girls_room(void)
 {
 	int girl = mem_get_var16(18);
-	if (strcasecmp(mem_mes_name(), "GIRL.MES") || replay_active || girl < 1 || girl > 15)
+	if (!replay_room || strcasecmp(mem_mes_name(), "GIRL.MES") || replay_active
+			|| girl < 1 || girl > 15)
 		return false;
 	int r = replay_pick(nanpa2_scenes, ARRAY_SIZE(nanpa2_scenes), girl, ".gp8");
-	if (r == REPLAY_PICK_CANCEL)
+	if (r < 0)
 		return true;
-	if (r >= 0)
-		nanpa2_replay_start(&nanpa2_scenes[r]);
+	nanpa2_replay_start(&nanpa2_scenes[r]);
 	return false;
 }
 
@@ -1277,6 +1342,7 @@ static void nanpa2_update(void)
 {
 	nanpa2_debug_auto();
 	replay_update();
+	nanpa2_title_update();
 	if (async_crossfade_active && vm_timer_tick_async(&async_crossfade_t, 15)) {
 		if (!nanpa2_fixed_crossfade_tick(async_crossfade_palette)) {
 			async_crossfade_active = false;
