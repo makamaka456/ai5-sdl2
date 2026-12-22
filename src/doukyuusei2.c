@@ -1253,6 +1253,7 @@ static void nanpa2_debug_auto(void)
 	static int on = -1;
 	static uint32_t next = 0;
 	static bool down = false;
+	static enum input_event_type button;
 	if (on < 0)
 		on = getenv("DK2_DEBUG_AUTO") != NULL;
 	if (!on || !replay_active || SDL_GetTicks() < next)
@@ -1260,6 +1261,8 @@ static void nanpa2_debug_auto(void)
 	next = SDL_GetTicks() + (down ? 20 : 40);
 	down = !down;
 	if (down) {
+		// now and then the right button (opens the "move" menu)
+		button = rand() % 30 ? INPUT_ACTIVATE : INPUT_CANCEL;
 		int x = rand() % 640, y = rand() % 398;
 		if (x > 530 && y < 30) // the "end replay" button
 			y += 30;
@@ -1267,7 +1270,7 @@ static void nanpa2_debug_auto(void)
 		cursor_virtual_move(x, y);
 	}
 	input_key_event(INPUT_CTRL, true);
-	input_key_event(INPUT_ACTIVATE, down);
+	input_key_event(button, down);
 }
 
 static void nanpa2_update(void)

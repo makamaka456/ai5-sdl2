@@ -147,10 +147,15 @@ FIX={'travel1':(1229,730),'izumi11':(1230,2130),'izumi12':(1230,2130),'sachi1':(
  'sachi7':(1304,2000),'sachi9':(1304,2000),'tomomi9':(1304,1730),'tomomi10':(1304,2000),'tomomi11':(1304,2000),'tomomi12':(1304,2000),
  'kumiko3':(1303,2130),'41q08':(1304,1200),'yui7':(1229,2000),'youko7':(1305,2030),'youko8':(1305,2030),'14r08':(1305,2200),'yui8':(1305,2200),'14r07':(1305,2330),'yui9':(1305,2330),'yui10':(1305,2330),
  'misako4':(1224,1000),'63a':(1224,1500),'05':(1229,1230)}
+# 앞 사건에서 켜져 있어야 대화가 비지 않거나 다음 장면으로 이어지는 변수
+# (1497/910/1243 = 여행에 같이 온 사람, 840 = 미레이 진행)
+EXTRA={'sachi2':{1497:1},'travel1':{1497:1,1067:1},'azumi1':{402:1},'azumi6':{402:1,406:1},'azumi9':{402:1},'azumi11':{428:1,437:1},'azumi12':{428:1},
+ '45a':{840:3},'mirei4':{840:3},'mirei5':{840:3},'minori3':{681:1},'minori5':{210:1,681:1}}
 HEAP={'14r08':'h39:1305','14r07':'h39:1305','41q08':'h38:1303','youko7':'h39:1305','kumiko3':'h38:1303','tomomi9':'h39:1304'}
 def fix(x):
     g,n,cg,d,t,e,V,i=x; k=n.lower(); f=FIX.get(k) or FIX.get(k+cg)
     if f: d,t=f
+    V={**V,**EXTRA.get(k,{})}
     if i and not EV.match(n) and n!='63A': V=suppress(n,i,d,t,V,int((HEAP.get(k+cg) or 'h:0').split(':')[1]))
     return (g,k,cg,d,t,e,','.join([f'{a}:{b}' for a,b in sorted(V.items())]+([HEAP.get(k) or HEAP.get(k+cg)] if HEAP.get(k) or HEAP.get(k+cg) else [])))
 # 같은 인물 안에서는 CG 순서 유지
