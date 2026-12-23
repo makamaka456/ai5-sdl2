@@ -1412,8 +1412,10 @@ static void yuno_debug_auto(void)
 		unsigned rows = mem_get_var16(25);
 		if (rows && rows < 12 && rand() % 3 == 0) {
 			x = (mem_get_var16(23) + 4) * 8;
-			// (the last command is "system": save and quit; 3-row menus have no system)
-			if (rows > 3 && mem_get_var16(11) == 0 && rand() % 40)
+			// the last command is often "system" (save and quit, even in some
+			// 3-row menus), so pick it less often without starving 3-row menus
+			// whose 3rd entry is "speak"
+			if (rows > 2 && mem_get_var16(11) == 0 && rand() % 8)
 				rows--;
 			y = mem_get_var16(24) + 25 + (rand() % rows) * 18;
 		} else if (rand() % 20 == 0) {
