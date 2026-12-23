@@ -1160,14 +1160,64 @@ static void nanpa2_title_begin(void)
 	title_menu = mem_get_var4(3) != 0;
 }
 
+/*
+ * The button looks like the title menu: a one-entry menu is put together from
+ * the parts of OPEN.GP8 (in surface 2 during the menu, see procedure 31 of
+ * START1.MES) and scaled down.
+ */
+#define FRAME_W 304
+#define FRAME_H 96
+static void nanpa2_title_draw(SDL_Surface *s, const struct replay_button *b, bool hover)
+{
+	static uint8_t frame[FRAME_H][FRAME_W];
+	const SDL_Surface *open = gfx_get_surface(2);
+	const uint8_t *px = open->pixels;
+	for (int y = 0; y < FRAME_H; y++) {
+		memcpy(frame[y], px + (288 + y) * open->pitch, FRAME_W);
+	}
+	// plate of "Main" (left: selected, right: not selected) without the
+	// letters: the clean part at its left side, mirrored back and forth
+	const int plate_x = hover ? 0 : 256;
+	for (int y = 0; y < 48; y++) {
+		const uint8_t *src = px + (48 + y) * open->pitch + plate_x;
+		for (int x = 8; x < 248; x++) {
+			int i = (x - 8) % 112;
+			frame[24 + y][24 + x] = src[8 + (i < 56 ? i : 111 - i)];
+		}
+		memcpy(&frame[24 + y][24], src, 8);
+		memcpy(&frame[24 + y][24 + 248], src + 248, 8);
+	}
+	// scale down (area average)
+	for (int y = 0; y < b->h; y++) {
+		int y0 = y * FRAME_H / b->h, y1 = (y + 1) * FRAME_H / b->h;
+		for (int x = 0; x < b->w; x++) {
+			int x0 = x * FRAME_W / b->w, x1 = (x + 1) * FRAME_W / b->w;
+			unsigned r = 0, g = 0, bl = 0, n = (y1 - y0) * (x1 - x0);
+			for (int j = y0; j < y1; j++) {
+				for (int i = x0; i < x1; i++) {
+					SDL_Color c = gfx.palette[frame[j][i]];
+					r += c.r; g += c.g; bl += c.b;
+				}
+			}
+			SDL_Rect d = { b->x + x, b->y + y, 1, 1 };
+			SDL_FillRect(s, &d, SDL_MapRGBA(s->format, r / n, g / n, bl / n, 255));
+		}
+	}
+	// letters: dark with a light edge, like the original ones
+	int tx = b->x + (b->w - ui_measure_text(b->text)) / 2, ty = b->y + b->h / 2;
+	ui_draw_text(s, tx - 1, ty - 1, b->text, (SDL_Color) { 224, 176, 128, 255 });
+	ui_draw_text(s, tx, ty, b->text, (SDL_Color) { 40, 32, 0, 255 });
+}
+
 // procedure 39 of the menu runs for the first time after the fade in
 static void nanpa2_title_shown(void)
 {
 	if (!title_menu || title_ready)
 		return;
 	title_button = (struct replay_button) {
-		.x = gfx_view.w - 136, .y = 12, .w = 124, .h = 30,
+		.x = gfx_view.w - 136, .y = 12, .w = 124, .h = 45,
 		.text = UI_TEXT("Play scenes", "회상씬 감상"),
+		.draw = nanpa2_title_draw,
 	};
 	replay_button_reset(&title_button);
 	title_ready = true;

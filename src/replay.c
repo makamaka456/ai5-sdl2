@@ -446,8 +446,12 @@ bool replay_button_update(struct replay_button *b)
 	if (hover != b->hover) {
 		SDL_Surface *s = gfx_get_overlay(BUTTON_OVERLAY);
 		SDL_FillRect(s, NULL, 0);
-		fill(s, b->x, b->y, b->w, b->h, hover ? 170 : 30, hover ? 60 : 34, hover ? 60 : 48);
-		text_center(s, b->x, b->y + b->h / 2, b->w, b->text, white);
+		if (b->draw) {
+			b->draw(s, b, hover);
+		} else {
+			fill(s, b->x, b->y, b->w, b->h, hover ? 170 : 30, hover ? 60 : 34, hover ? 60 : 48);
+			text_center(s, b->x, b->y + b->h / 2, b->w, b->text, white);
+		}
 		gfx_overlay_enable(BUTTON_OVERLAY);
 		b->hover = hover;
 	}

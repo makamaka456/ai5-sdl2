@@ -11,6 +11,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <SDL.h>
 
 /*
  * Scene replay ("recollection") for games whose own gallery only shows CGs:
@@ -53,6 +54,8 @@ int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
 struct replay_button {
 	int x, y, w, h;
 	const char *text;
+	// draws the button on the overlay (NULL = plain box)
+	void (*draw)(SDL_Surface *s, const struct replay_button *b, bool hover);
 	int hover;          // state on screen (-1 = not drawn)
 	unsigned presses;   // clicks seen so far
 };
