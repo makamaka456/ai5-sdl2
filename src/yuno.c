@@ -1097,9 +1097,13 @@ static const struct {
 	const char *mes, *frame, *cg, *bgm;
 } start_screens[] = {
 	{ "p22_4",  "flame0.gp8", "0110.gp8", NULL },
+	{ "z54_05", "flame1.gp8", "2100.gp8", NULL },
+	{ "z54_07", "flame1.gp8", "h54.gp8",  "yuno_04.wav" },
+	{ "z57_01", "flame1.gp8", "2150.gp8", "yuno175.wav" },
 	{ "z64_01", "flame1.gp8", "2240.gp8", "yuno_09.wav" },
 	{ "z67_01", "flame1.gp8", "h67.gp8",  NULL },
 	{ "z67_03", "flame1.gp8", "2310.gp8", "yuno_51.wav" },
+	{ "z77_01", "flame1.gp8", "2490.gp8", "yuno_18b.wav" },
 };
 
 // what the scripts do after loading an image into surface 2
@@ -1393,8 +1397,8 @@ static void yuno_debug_auto(void)
 		unsigned rows = mem_get_var16(25);
 		if (rows && rows < 12 && rand() % 3 == 0) {
 			x = (mem_get_var16(23) + 4) * 8;
-			// (the last command is "system": save and quit)
-			if (rows > 2 && mem_get_var16(11) == 0 && rand() % 40)
+			// (the last command is "system": save and quit; 3-row menus have no system)
+			if (rows > 3 && mem_get_var16(11) == 0 && rand() % 40)
 				rows--;
 			y = mem_get_var16(24) + 25 + (rand() % rows) * 18;
 		} else if (rand() % 20 == 0) {
