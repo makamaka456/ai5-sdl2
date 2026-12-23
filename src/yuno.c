@@ -1097,7 +1097,6 @@ static const struct {
 	const char *mes, *frame, *cg, *bgm;
 } start_screens[] = {
 	{ "p22_4",  "flame0.gp8", "0110.gp8", NULL },
-	{ "z54_05", "flame1.gp8", "2100.gp8", NULL },
 	{ "z64_01", "flame1.gp8", "2240.gp8", "yuno_09.wav" },
 	{ "z67_01", "flame1.gp8", "h67.gp8",  NULL },
 	{ "z67_03", "flame1.gp8", "2310.gp8", "yuno_51.wav" },
