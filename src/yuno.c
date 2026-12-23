@@ -1094,16 +1094,27 @@ static const struct replay_game yuno_replay = {
  * the screen. Draw that one: window frame, picture, BGM.
  */
 static const struct {
-	const char *mes, *frame, *cg, *bgm;
+	const char *mes, *frame, *cg, *cg2, *bgm;
 } start_screens[] = {
-	{ "p22_4",  "flame0.gp8", "0110.gp8", NULL },
-	{ "z54_05", "flame1.gp8", "2100.gp8", NULL },
-	{ "z54_07", "flame1.gp8", "h54.gp8",  "yuno_04.wav" },
-	{ "z57_01", "flame1.gp8", "2150.gp8", "yuno175.wav" },
-	{ "z64_01", "flame1.gp8", "2240.gp8", "yuno_09.wav" },
-	{ "z67_01", "flame1.gp8", "h67.gp8",  NULL },
-	{ "z67_03", "flame1.gp8", "2310.gp8", "yuno_51.wav" },
-	{ "z77_01", "flame1.gp8", "2490.gp8", "yuno_18b.wav" },
+	{ "c02",    "flame.gp8",  NULL,       NULL,       NULL },
+	{ "c07",    "flame.gp8",  NULL,       NULL,       NULL },
+	{ "d22",    "flame.gp8",  NULL,       NULL,       NULL },
+	{ "e05",    "flame.gp8",  NULL,       NULL,       NULL },
+	{ "f18",    "flame.gp8",  NULL,       NULL,       NULL },
+	{ "p22_3",  "flame0.gp8", "0080.gp8", NULL,       "yuno_05.wav" },
+	{ "p22_4",  "flame0.gp8", "0110.gp8", NULL,       NULL },
+	{ "z51",    "flame1.gp8", NULL,       NULL,       NULL },
+	{ "z54_05", "flame1.gp8", "2100.gp8", NULL,       NULL },
+	{ "z54_07", "flame1.gp8", "h54.gp8",  NULL,       "yuno_04.wav" },
+	{ "z55",    "flame1.gp8", NULL,       NULL,       NULL },
+	{ "z57_01", "flame1.gp8", "2150.gp8", NULL,       "yuno175.wav" },
+	{ "z57_03", "flame1.gp8", "2170.gp8", NULL,       "yuno175.wav" },
+	{ "z64_01", "flame1.gp8", "2240.gp8", NULL,       "yuno_09.wav" },
+	{ "z67_01", "flame1.gp8", "h67.gp8",  NULL,       NULL },
+	{ "z67_03", "flame1.gp8", "2310.gp8", NULL,       "yuno_51.wav" },
+	{ "z74",    "flame1.gp8", NULL,       NULL,       NULL },
+	{ "z75_02a","flame1.gp8", "h76.gp8",  "h76b.gp8", "yuno_47.wav" },
+	{ "z77_01", "flame1.gp8", "2490.gp8", NULL,       "yuno_18b.wav" },
 };
 
 // what the scripts do after loading an image into surface 2
@@ -1129,8 +1140,12 @@ static void yuno_draw_start(const char *mes)
 		if (strcmp(start_screens[i].mes, mes))
 			continue;
 		yuno_draw_image(start_screens[i].frame);
-		yuno_draw_image(start_screens[i].cg);
-		gfx_palette_crossfade(memory.palette, 0, 256, 240);
+		if (start_screens[i].cg) {
+			yuno_draw_image(start_screens[i].cg);
+			if (start_screens[i].cg2)
+				yuno_draw_image(start_screens[i].cg2);
+			gfx_palette_crossfade(memory.palette, 0, 256, 240);
+		}
 		if (start_screens[i].bgm) {
 			audio_set_volume(AUDIO_CH_BGM, 0);
 			audio_bgm_play(start_screens[i].bgm, true);
