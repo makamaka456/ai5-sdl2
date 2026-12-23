@@ -45,12 +45,15 @@
 enum { HOT_NONE = -1, HOT_PREV = 1000, HOT_NEXT, HOT_BACK };
 
 struct picker {
-	const struct replay_scene *scenes;
+	const char *title;
+	const char *cg[MAX_ITEMS];
+	const char *label[MAX_ITEMS]; // NULL = "Scene n"
 	int item[MAX_ITEMS];
 	int nr;
 	int page, pages;
 	SDL_Surface *thumb[PER_PAGE];
 	const char *cg_ext;
+	int mask;    // >= 0: pictures are portraits with this transparent color
 };
 
 static const SDL_Color white = { 248, 248, 248, 255 };
@@ -67,7 +70,7 @@ static void text_center(SDL_Surface *s, int x, int y, int w, const char *t, SDL_
 	ui_draw_text(s, x + (w - ui_measure_text(t)) / 2, y, t, c);
 }
 
-static SDL_Surface *load_thumb(const char *name, const char *ext)
+static SDL_Surface *load_thumb(const char *name, const char *ext, int mask)
 {
 	char file[32];
 	snprintf(file, sizeof(file), "%s%s", name, ext);
@@ -77,12 +80,15 @@ static SDL_Surface *load_thumb(const char *name, const char *ext)
 	SDL_Surface *out = NULL;
 	SDL_Surface *src = SDL_CreateRGBSurfaceWithFormat(0, cg->metrics.w, cg->metrics.h,
 			32, SDL_PIXELFORMAT_RGBA32);
+	SDL_Rect src_r = { 0, 0, cg->metrics.w, cg->metrics.h };
 	if (src) {
 		for (unsigned y = 0; y < cg->metrics.h; y++) {
 			uint8_t *d = (uint8_t *)src->pixels + y * src->pitch;
 			const uint8_t *p = cg->pixels + y * cg->metrics.w * (cg->palette ? 1 : 4);
 			for (unsigned x = 0; x < cg->metrics.w; x++, d += 4) {
-				if (cg->palette) {
+				if (cg->palette && p[x] == mask) {
+					d[0] = 52; d[1] = 60; d[2] = 86;
+				} else if (cg->palette) {
 					const uint8_t *c = cg->palette + p[x] * 4;
 					d[0] = c[2]; d[1] = c[1]; d[2] = c[0];
 				} else {
@@ -94,15 +100,21 @@ static SDL_Surface *load_thumb(const char *name, const char *ext)
 		out = SDL_CreateRGBSurfaceWithFormat(0, THUMB_W, THUMB_H, 32, SDL_PIXELFORMAT_RGBA32);
 		if (out) {
 			fill(out, 0, 0, THUMB_W, THUMB_H, 0, 0, 0);
+			if (mask >= 0) {
+				// portrait: only the upper part
+				fill(out, 0, 0, THUMB_W, THUMB_H, 52, 60, 86);
+				if (src->w * THUMB_H < src->h * THUMB_W)
+					src_r.h = src->w * THUMB_H / THUMB_W;
+			}
 			// keep the aspect ratio
-			int w = THUMB_W, h = (int)(cg->metrics.h * THUMB_W / cg->metrics.w);
+			int w = THUMB_W, h = src_r.h * THUMB_W / src_r.w;
 			if (h > THUMB_H) {
 				h = THUMB_H;
-				w = (int)(cg->metrics.w * THUMB_H / cg->metrics.h);
+				w = src_r.w * THUMB_H / src_r.h;
 			}
 			SDL_Rect r = { (THUMB_W - w) / 2, (THUMB_H - h) / 2, w, h };
-			if (SDL_SoftStretchLinear(src, NULL, out, &r) < 0)
-				SDL_BlitScaled(src, NULL, out, &r);
+			if (SDL_SoftStretchLinear(src, &src_r, out, &r) < 0)
+				SDL_BlitScaled(src, &src_r, out, &r);
 		}
 		SDL_FreeSurface(src);
 	}
@@ -117,7 +129,7 @@ static void load_page(struct picker *p)
 		p->thumb[i] = NULL;
 		int n = p->page * PER_PAGE + i;
 		if (n < p->nr)
-			p->thumb[i] = load_thumb(p->scenes[p->item[n]].cg, p->cg_ext);
+			p->thumb[i] = load_thumb(p->cg[n], p->cg_ext, p->mask);
 	}
 }
 
@@ -142,8 +154,7 @@ static void draw_picker(struct picker *p, int hot)
 {
 	SDL_Surface *s = gfx_get_overlay(PICK_OVERLAY);
 	fill(s, 0, 0, s->w, s->h, 20, 24, 36);
-	ui_draw_text(s, GRID_X, 17, UI_TEXT("Scene replay: choose a scene to play",
-				"회상씬 감상 — 플레이할 장면을 고르세요"), white);
+	ui_draw_text(s, GRID_X, 17, p->title, white);
 	for (int i = 0; i < PER_PAGE; i++) {
 		int n = p->page * PER_PAGE + i;
 		if (n >= p->nr)
@@ -158,7 +169,10 @@ static void draw_picker(struct picker *p, int hot)
 		else
 			fill(s, x, y, THUMB_W, THUMB_H, 60, 60, 60);
 		char t[32];
-		snprintf(t, sizeof(t), UI_TEXT("Scene %d", "장면 %d"), n + 1);
+		if (p->label[n])
+			snprintf(t, sizeof(t), "%s", p->label[n]);
+		else
+			snprintf(t, sizeof(t), UI_TEXT("Scene %d", "장면 %d"), n + 1);
 		text_center(s, x, y + THUMB_H + 10, THUMB_W, t, hot == i ? white : dim);
 	}
 	if (p->pages > 1) {
@@ -222,14 +236,9 @@ static int move_hot(struct picker *p, int hot, enum input_event_type dir)
 	return hot;
 }
 
-int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
-		const char *cg_ext)
+static int run_picker(struct picker *pp)
 {
-	struct picker p = { .scenes = scenes, .cg_ext = cg_ext };
-	for (int i = 0; i < nr_scenes && p.nr < MAX_ITEMS; i++) {
-		if (scenes[i].group == group)
-			p.item[p.nr++] = i;
-	}
+	struct picker p = *pp;
 	if (!p.nr)
 		return REPLAY_PICK_CANCEL;
 	p.pages = (p.nr + PER_PAGE - 1) / PER_PAGE;
@@ -288,6 +297,41 @@ int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
 		SDL_FreeSurface(p.thumb[i]);
 	gfx_overlay_disable(PICK_OVERLAY);
 	return result;
+}
+
+int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
+		const char *cg_ext)
+{
+	struct picker p = {
+		.title = UI_TEXT("Scene replay: choose a scene to play",
+				"회상씬 감상 — 플레이할 장면을 고르세요"),
+		.cg_ext = cg_ext,
+		.mask = -1,
+	};
+	for (int i = 0; i < nr_scenes && p.nr < MAX_ITEMS; i++) {
+		if (scenes[i].group == group) {
+			p.cg[p.nr] = scenes[i].cg;
+			p.item[p.nr++] = i;
+		}
+	}
+	return run_picker(&p);
+}
+
+int replay_pick_group(const struct replay_group *groups, int nr_groups, const char *cg_ext,
+		int mask)
+{
+	struct picker p = {
+		.title = UI_TEXT("Scene replay: choose a character",
+				"회상씬 감상 — 인물을 고르세요"),
+		.cg_ext = cg_ext,
+		.mask = mask,
+	};
+	for (int i = 0; i < nr_groups && p.nr < MAX_ITEMS; i++) {
+		p.cg[p.nr] = groups[i].cg;
+		p.label[p.nr] = groups[i].name;
+		p.item[p.nr++] = i + 1;
+	}
+	return run_picker(&p);
 }
 
 /* ---- running a scene ---------------------------------------------------- */
@@ -366,10 +410,20 @@ static bool in_start_script(void)
 	return !vm.mes_call_stack_ptr && !strncasecmp(name, rp.scene->mes, len) && name[len] == '.';
 }
 
+void replay_abort(void)
+{
+	rp.abort = true;
+}
+
+const struct replay_scene *replay_scene(void)
+{
+	return rp.scene;
+}
+
 bool replay_statement(uint8_t op)
 {
 	if (rp.abort) {
-		replay_end("button");
+		replay_end("aborted");
 		return true;
 	}
 	// a flag set at the end of a scene; the script may still jump/call on to
@@ -419,7 +473,11 @@ bool replay_toplevel_return(void)
 void replay_image(const char *name)
 {
 	size_t len;
-	if (!replay_active || rp.cg_seen)
+	if (!replay_active)
+		return;
+	if (getenv("AI5_REPLAY_LOG"))
+		NOTICE("replay: image %s", name);
+	if (rp.cg_seen)
 		return;
 	len = strlen(rp.scene->cg);
 	if (!strncasecmp(name, rp.scene->cg, len) && name[len] == '.') {

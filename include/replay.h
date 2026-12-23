@@ -31,6 +31,8 @@ struct replay_scene {
 	uint16_t end_var;
 	// "N:V,..." = var4[N] = V, "hN:V" = heap word N = V
 	const char *vars;
+	// part of a location script (game specific end condition)
+	bool arrival;
 };
 
 struct replay_game {
@@ -48,6 +50,15 @@ struct replay_game {
 // show the scenes of `group`; returns an index into `scenes` or REPLAY_PICK_CANCEL
 int replay_pick(const struct replay_scene *scenes, int nr_scenes, int group,
 		const char *cg_ext);
+
+struct replay_group {
+	const char *name;   // UTF-8
+	const char *cg;     // thumbnail, without extension
+};
+
+// show the groups (portraits with the transparent color `mask`); returns the group number (1..) or REPLAY_PICK_CANCEL
+int replay_pick_group(const struct replay_group *groups, int nr_groups, const char *cg_ext,
+		int mask);
 
 // a button drawn over the game screen; set the geometry and text, then call
 // replay_button_reset() and replay_button_update() from the update function
@@ -74,6 +85,10 @@ extern bool replay_active;
 // called before every statement while replay_active; `op` = next opcode.
 // true if the scene ended (FLAG_RETURN is set)
 bool replay_statement(uint8_t op);
+// end the scene as soon as possible
+void replay_abort(void);
+// scene being replayed
+const struct replay_scene *replay_scene(void);
 // a script jump to `name`: true if it ended the scene
 bool replay_mesjmp(const char *name);
 // the outermost script returned: true if there is something else to run
